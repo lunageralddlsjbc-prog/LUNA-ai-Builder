@@ -107,6 +107,12 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
     }
 
     fun applyPromptMetadata(prompt: String) {
+        val isBuildPrompt = Regex(
+            """\b(build|create|make|app|apk|edit|modify|fix|camera|calculator|design)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(prompt)
+        if (!isBuildPrompt) return
+
         val nameMatch = Regex("""(?im)app\s*name\s*:\s*([A-Za-z0-9 _-]{2,32})""").find(prompt)
         val appName = nameMatch?.groupValues?.get(1)?.trim()
 
@@ -116,52 +122,48 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
         if (appName != null) {
             writeRel(
                 "app/src/main/res/values/strings.xml",
-                """
-                <?xml version="1.0" encoding="utf-8"?>
-                <resources>
-                    <string name="app_name">$appName</string>
-                </resources>
-                """.trimIndent()
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">$appName</string>\n</resources>"
             )
         }
 
-        val label = appName ?: "Luna App"
-        val camPerm = if (needsCamera) {
-            """
-                <uses-permission android:name="android.permission.CAMERA" />
-                <uses-feature android:name="android.hardware.camera" android:required="false" />
-            """.trimIndent()
+        val manifestFile = File(workspaceRoot, "app/src/main/AndroidManifest.xml")
+        val existingManifest = if (manifestFile.exists()) manifestFile.readText() else ""
+        val existingLabel = Regex("""android:label="([^"]+)"""").find(existingManifest)?.groupValues?.get(1)
+        val finalLabel = appName ?: existingLabel ?: "Luna App"
+        val finalCamera = needsCamera || existingManifest.contains("android.permission.CAMERA")
+
+        val camLines = if (finalCamera) {
+            "    <uses-permission android:name=\"android.permission.CAMERA\" />\n" +
+            "    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />\n"
         } else ""
 
-        writeRel(
-            "app/src/main/AndroidManifest.xml",
-            """
-            <?xml version="1.0" encoding="utf-8"?>
-            <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-                package="com.luna.generated">
-                <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-                $camPerm
-                <application
-                    android:label="$label"
-                    android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                    <activity
-                        android:name=".MainActivity"
-                        android:exported="true">
-                        <intent-filter>
-                            <action android:name="android.intent.action.MAIN" />
-                            <category android:name="android.intent.category.LAUNCHER" />
-                        </intent-filter>
-                    </activity>
-                </application>
-            </manifest>
-            """.trimIndent()
-        )
+        val manifestXml = buildString {
+            append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+            append("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n")
+            append("    package=\"com.luna.generated\">\n")
+            append("    <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"35\" />\n")
+            append(camLines)
+            append("    <application\n")
+            append("        android:label=\"").append(finalLabel).append("\"\n")
+            append("        android:theme=\"@android:style/Theme.DeviceDefault.NoActionBar\">\n")
+            append("        <activity\n")
+            append("            android:name=\".MainActivity\"\n")
+            append("            android:exported=\"true\">\n")
+            append("            <intent-filter>\n")
+            append("                <action android:name=\"android.intent.action.MAIN\" />\n")
+            append("                <category android:name=\"android.intent.category.LAUNCHER\" />\n")
+            append("            </intent-filter>\n")
+            append("        </activity>\n")
+            append("    </application>\n")
+            append("</manifest>\n")
+        }
+        writeRel("app/src/main/AndroidManifest.xml", manifestXml)
     }
 
     private fun writeRel(relPath: String, content: String) {
         val f = File(workspaceRoot, relPath)
         f.parentFile?.mkdirs()
-        f.writeText(content)
+        f.writeText(if (relPath.endsWith(".xml")) content.trim() else content)
     }
 
     fun listProjectFiles(): List<ProjectFile> {
@@ -256,7 +258,7 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
 
         stagedWrites.forEach { (file, newContent) ->
             file.parentFile?.mkdirs()
-            file.writeText(newContent)
+            file.writeText(if (file.extension == "xml") newContent.trim() else newContent)
         }
         return Result.success("Applied ${stagedWrites.size} verified file update(s).")
     }

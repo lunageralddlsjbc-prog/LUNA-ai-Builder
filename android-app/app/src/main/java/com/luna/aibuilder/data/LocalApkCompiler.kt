@@ -50,7 +50,7 @@ class LocalApkCompiler(private val context: Context) {
         files.forEach { f ->
             val dest = File(buildDir, f.path)
             dest.parentFile?.mkdirs()
-            dest.writeText(f.content)
+            dest.writeText(if (f.path.endsWith(".xml")) f.content.trim() else f.content)
         }
 
         val manifest = File(buildDir, "app/src/main/AndroidManifest.xml")

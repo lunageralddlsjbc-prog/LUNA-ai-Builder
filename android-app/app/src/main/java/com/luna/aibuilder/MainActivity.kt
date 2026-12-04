@@ -212,7 +212,7 @@ class MainActivity : ComponentActivity() {
 
                         messages.add(ChatMessage(UUID.randomUUID().toString(), true, prompt, modeNow))
                         val replyId = UUID.randomUUID().toString()
-                        messages.add(ChatMessage(replyId, false, "Building your app...", modeNow))
+                        messages.add(ChatMessage(replyId, false, "Thinking...", modeNow))
                         store.saveMessages(messages)
                         isStreaming = true
                         banner = null
