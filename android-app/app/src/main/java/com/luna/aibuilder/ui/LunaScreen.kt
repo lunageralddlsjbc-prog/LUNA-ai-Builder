@@ -48,7 +48,7 @@ fun LunaBuilderScreen(
     isStreaming: Boolean,
     isBuildingApk: Boolean,
     hasBuiltApk: Boolean,
-    offlineModelInstalled: Boolean,
+    offlineModelLabel: String,
     downloadProgress: Int?,
     statusBanner: String?,
     onToggleOffline: (Boolean) -> Unit,
@@ -63,7 +63,8 @@ fun LunaBuilderScreen(
     onInstallApk: () -> Unit,
     onDownloadApk: () -> Unit,
     onExportProjectZip: () -> Unit,
-    onDownloadOfflineModel: () -> Unit,
+    onDownload15BModel: () -> Unit,
+    onDownload3BModel: () -> Unit,
     onImportOfflineModel: () -> Unit,
     onNavigateBackToBackground: () -> Unit
 ) {
@@ -96,11 +97,18 @@ fun LunaBuilderScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("LUNA AI", fontWeight = FontWeight.Bold)
+                        Text("LUNA", fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
                         AssistChip(
                             onClick = { onToggleOffline(!preferOffline) },
-                            label = { Text(if (activeMode == LunaExecutionMode.CLOUD) "ONLINE" else "OFFLINE", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                            label = {
+                                Text(
+                                    text = if (activeMode == LunaExecutionMode.CLOUD) "ONLINE" else "OFFLINE",
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = if (activeMode == LunaExecutionMode.CLOUD)
@@ -123,7 +131,7 @@ fun LunaBuilderScreen(
                         Icon(Icons.Default.Code, contentDescription = "Code Editor & Files")
                     }
                     IconButton(onClick = { showAboutDialog = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "Engine & Build Settings")
+                        Icon(Icons.Default.Info, contentDescription = "Engine & Models")
                     }
                 }
             )
@@ -214,8 +222,7 @@ fun LunaBuilderScreen(
                 Surface(tonalElevation = 1.dp) {
                     Text(
                         text = "${lastBuiltApk.buildModeLabel} • ${lastBuiltApk.sizeBytes / 1024} KB • " +
-                               "Verified: ${lastBuiltApk.signatureVerified} • ${lastBuiltApk.totalDurationMs / 1000.0}s\n" +
-                               "Output: ${lastBuiltApk.filePath}",
+                               "Verified: ${lastBuiltApk.signatureVerified} • ${lastBuiltApk.totalDurationMs / 1000.0}s",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -417,13 +424,12 @@ fun LunaBuilderScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("Luna AI Engine & Build Settings") },
+            title = { Text("Luna AI Engine & Offline Models") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "• First-party integrated intelligence (no external AI accounts or API keys).\n" +
-                        "• LUNA OFFLINE runs Apache-2.0 Qwen2.5-Coder 1.5B + on-phone compiler.\n" +
-                        "• LUNA ONLINE connects to your owner-hosted Luna backend when deployed.",
+                        "• Upgrade to 3B for stronger Android coding quality on 6GB+ RAM phones.",
                         fontSize = 12.sp
                     )
                     Row(
@@ -438,20 +444,29 @@ fun LunaBuilderScreen(
                         )
                     }
                     Text(
-                        text = if (offlineModelInstalled) "Offline Model: Installed & Ready"
-                        else "Offline Model: Not installed (~986 MB)",
+                        text = "Active Model: $offlineModelLabel",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
                     Button(
                         onClick = {
                             showAboutDialog = false
-                            onDownloadOfflineModel()
+                            onDownload3BModel()
                         },
                         enabled = downloadProgress == null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (offlineModelInstalled) "Re-download Offline Coder" else "Download Offline Coder (~986 MB)")
+                        Text("Download Smarter 3B Coder (~1.93 GB)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showAboutDialog = false
+                            onDownload15BModel()
+                        },
+                        enabled = downloadProgress == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Download Fast 1.5B Coder (~986 MB)")
                     }
                     OutlinedButton(
                         onClick = {

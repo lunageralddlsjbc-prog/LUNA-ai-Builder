@@ -16,6 +16,18 @@ static llama_model * g_model = nullptr;
 static std::string g_loaded_path;
 static std::atomic<bool> g_cancel{false};
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_luna_aibuilder_data_LunaLocalNativeBridge_unloadModel(
+        JNIEnv* /* env */, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_model != nullptr) {
+        llama_model_free(g_model);
+        g_model = nullptr;
+        g_loaded_path.clear();
+        LOGI("Unloaded previous local GGUF model.");
+    }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luna_aibuilder_data_LunaLocalNativeBridge_initModel(
         JNIEnv* env, jobject /* this */, jstring modelPath) {
@@ -115,7 +127,7 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_streamOffline(
 
     llama_context* ctx = llama_init_from_model(g_model, cparams);
     if (ctx == nullptr) {
-        sendError("Not enough RAM to create inference context.");
+        sendError("Not enough RAM to create inference context. Try the 1.5B model in settings.");
         return;
     }
 

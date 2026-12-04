@@ -35,6 +35,7 @@ object LunaLocalNativeBridge {
     init {
         System.loadLibrary("luna_local_engine")
     }
+    external fun unloadModel()
     external fun initModel(modelPath: String): Boolean
     external fun cancelInference()
     external fun streamOffline(prompt: String, callback: NativeTokenCallback)
@@ -43,9 +44,13 @@ object LunaLocalNativeBridge {
 class LunaEngineRouter(private val context: Context) {
 
     companion object {
-        const val DEFAULT_OFFLINE_MODEL_URL =
+        const val MODEL_1_5B_URL =
             "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
+        const val MODEL_3B_URL =
+            "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
     }
+
+    private val prefs = context.getSharedPreferences("luna_prefs", Context.MODE_PRIVATE)
 
     private val client = OkHttpClient.Builder()
         .readTimeout(120, TimeUnit.SECONDS)
@@ -53,7 +58,7 @@ class LunaEngineRouter(private val context: Context) {
         .build()
 
     private val downloadClient = OkHttpClient.Builder()
-        .readTimeout(10, TimeUnit.MINUTES)
+        .readTimeout(15, TimeUnit.MINUTES)
         .connectTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
@@ -70,6 +75,13 @@ class LunaEngineRouter(private val context: Context) {
 
     fun hasOfflineModel(): Boolean = localModelFile.exists() && localModelFile.length() > 10_000_000L
 
+    fun getInstalledModelLabel(): String {
+        if (!hasOfflineModel()) return "Not installed"
+        val mb = localModelFile.length() / (1024L * 1024L)
+        val saved = prefs.getString("offline_model_label", null)
+        return saved ?: if (mb > 1400) "Qwen2.5-Coder 3B ($mb MB)" else "Qwen2.5-Coder 1.5B ($mb MB)"
+    }
+
     fun isCloudConfigured(): Boolean = !BuildConfig.LUNA_CLOUD_BASE_URL.contains("example.com")
 
     fun resolveMode(preferOffline: Boolean): LunaExecutionMode {
@@ -82,6 +94,7 @@ class LunaEngineRouter(private val context: Context) {
 
     suspend fun importLocalModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            LunaLocalNativeBridge.unloadModel()
             localModelFile.parentFile?.mkdirs()
             val tmp = File(localModelFile.parentFile, "import.tmp")
             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -91,14 +104,17 @@ class LunaEngineRouter(private val context: Context) {
             } ?: error("Cannot open selected file.")
             if (localModelFile.exists()) localModelFile.delete()
             tmp.renameTo(localModelFile)
-            "Offline model imported (${localModelFile.length() / (1024 * 1024)} MB)."
+            val mb = localModelFile.length() / (1024 * 1024)
+            prefs.edit().putString("offline_model_label", "Custom Local GGUF ($mb MB)").apply()
+            "Offline model imported ($mb MB)."
         }
     }
 
-    fun downloadOfflineModel(): Flow<Int> = flow {
+    fun downloadOfflineModel(modelUrl: String, label: String): Flow<Int> = flow {
+        LunaLocalNativeBridge.unloadModel()
         localModelFile.parentFile?.mkdirs()
         val tmp = File(localModelFile.parentFile, "luna-local-q4.gguf.part")
-        val request = Request.Builder().url(DEFAULT_OFFLINE_MODEL_URL).build()
+        val request = Request.Builder().url(modelUrl).build()
         downloadClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
             val body = resp.body ?: error("Empty download response")
@@ -126,6 +142,8 @@ class LunaEngineRouter(private val context: Context) {
         }
         if (localModelFile.exists()) localModelFile.delete()
         tmp.renameTo(localModelFile)
+        val mb = localModelFile.length() / (1024 * 1024)
+        prefs.edit().putString("offline_model_label", "$label ($mb MB)").apply()
         emit(100)
     }.flowOn(Dispatchers.IO)
 
@@ -172,7 +190,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!hasOfflineModel()) {
             emit(
                 LunaStreamEvent.Completed(
-                    "No offline model installed yet. Tap (i) at top right to download Offline Coder."
+                    "No offline model installed yet. Tap (i) at top right to download 1.5B or 3B Coder."
                 )
             )
             return@flow
@@ -303,7 +321,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!isNetworkOnline()) {
             trySend(
                 LunaStreamEvent.Error(
-                    "No internet connection for LUNA ONLINE. Tap the top badge to switch to LUNA OFFLINE without losing your project."
+                    "No internet connection for LUNA ONLINE. Tap the top badge to switch to OFFLINE without losing your project."
                 )
             )
             close()
@@ -312,7 +330,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!isCloudConfigured()) {
             trySend(
                 LunaStreamEvent.Error(
-                    "Luna Online backend is not deployed at a public HTTPS URL yet (still example.com). Switch to LUNA OFFLINE to build locally on your phone—your project and chats stay intact."
+                    "Luna Online server is not hosted yet. Switch the top badge to OFFLINE—your 1.5B/3B local models and on-phone compiler work with zero server needed."
                 )
             )
             close()
@@ -373,7 +391,7 @@ class LunaEngineRouter(private val context: Context) {
 
             override fun onFailure(es: EventSource, t: Throwable?, response: Response?) {
                 val msg = t?.localizedMessage ?: "Luna Online unreachable (HTTP ${response?.code})"
-                trySend(LunaStreamEvent.Error("$msg — Tap badge to switch to LUNA OFFLINE without losing your project."))
+                trySend(LunaStreamEvent.Error("$msg — Tap badge to switch to OFFLINE without losing your project."))
                 close()
             }
         }

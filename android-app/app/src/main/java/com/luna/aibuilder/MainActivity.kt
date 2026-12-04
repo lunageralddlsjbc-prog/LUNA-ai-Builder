@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
                 var isBuildingApk by remember { mutableStateOf(false) }
                 var userStopped by remember { mutableStateOf(false) }
                 var hasBuiltApk by remember { mutableStateOf(apkBuilder.hasBuiltApk()) }
-                var offlineModelInstalled by remember { mutableStateOf(router.hasOfflineModel()) }
+                var offlineModelLabel by remember { mutableStateOf(router.getInstalledModelLabel()) }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var banner by remember { mutableStateOf<String?>(null) }
                 val conversationId = remember { UUID.randomUUID().toString() }
@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
                             banner = "Importing local .gguf model..."
                             router.importLocalModelFromUri(uri)
                                 .onSuccess {
-                                    offlineModelInstalled = router.hasOfflineModel()
+                                    offlineModelLabel = router.getInstalledModelLabel()
                                     banner = it
                                 }
                                 .onFailure {
@@ -107,11 +107,34 @@ class MainActivity : ComponentActivity() {
                                 ChatMessage(
                                     id = "welcome",
                                     isUser = false,
-                                    text = "Welcome to Luna AI Builder. Describe any app—Luna inspects resources, auto-repairs errors, verifies signatures, and builds installable APKs.",
+                                    text = "Welcome to Luna AI Builder. Describe any app—Luna inspects resources, auto-repairs errors, verifies signatures, and builds installable APKs directly on your phone.",
                                     modeUsed = activeMode
                                 )
                             )
                         }
+                    }
+                }
+
+                fun startModelDownload(url: String, label: String) {
+                    lifecycleScope.launch {
+                        downloadProgress = 0
+                        banner = "Downloading $label..."
+                        router.downloadOfflineModel(url, label)
+                            .catch { err ->
+                                downloadProgress = null
+                                banner = "Download error: ${err.message}"
+                            }
+                            .collect { pct ->
+                                downloadProgress = pct
+                                banner = "Downloading $label: $pct%"
+                                if (pct == 100) {
+                                    downloadProgress = null
+                                    offlineModelLabel = router.getInstalledModelLabel()
+                                    preferOffline = true
+                                    store.savePreferOffline(true)
+                                    banner = "$offlineModelLabel installed & ready!"
+                                }
+                            }
                     }
                 }
 
@@ -198,7 +221,6 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        // Pre-build inspection (creates missing drawables like flash_icon, validates XML/braces)
                         currentBuildStage = "Pre-build Inspection: checking resources & syntax..."
                         val preReport = preBuildInspector.inspectAndAutoPrepare()
                         files = patchEngine.listProjectFiles()
@@ -218,15 +240,23 @@ class MainActivity : ComponentActivity() {
                             )
                             store.saveMessages(messages)
 
-                            val buildRes = apkBuilder.buildApkLocallyOnPhone(
-                                files = files,
-                                releaseMode = releaseBuildMode,
-                                onStage = { st ->
+                            val buildRes = if (modeNow == LunaExecutionMode.CLOUD && apkBuilder.isCloudBuildConfigured()) {
+                                apkBuilder.buildApkOnline(files) { st ->
                                     runOnUiThread {
                                         currentBuildStage = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
                                     }
                                 }
-                            )
+                            } else {
+                                apkBuilder.buildApkLocallyOnPhone(
+                                    files = files,
+                                    releaseMode = releaseBuildMode,
+                                    onStage = { st ->
+                                        runOnUiThread {
+                                            currentBuildStage = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
+                                        }
+                                    }
+                                )
+                            }
                             isBuildingApk = false
                             currentBuildStage = null
 
@@ -246,7 +276,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 banner = "${info.buildModeLabel} ready (${info.sizeBytes / 1024} KB) in ${info.totalDurationMs / 1000.0}s!"
                                 messages[replyIdx] = messages[replyIdx].copy(
-                                    text = "Build succeeded (${info.buildModeLabel}, ${info.sizeBytes / 1024} KB, signature verified in ${info.totalDurationMs / 1000.0}s).\nTap Install APK or Save above.",
+                                    text = "Build succeeded (${info.buildModeLabel}, ${info.sizeBytes / 1024} KB, verified in ${info.totalDurationMs / 1000.0}s).\nTap Install APK or Save above.",
                                     technicalLog = info.stageTimings.joinToString("\n") {
                                         "${it.stageName}: ${it.detail} (${it.elapsedMs}ms)"
                                     }
@@ -257,7 +287,6 @@ class MainActivity : ComponentActivity() {
                             rawBuildError = buildRes.exceptionOrNull()?.message ?: "Unknown compile error"
                         }
 
-                        // Circular error detection
                         val errorSig = rawBuildError.lines().firstOrNull {
                             it.contains("ERROR") || it.contains("error:") || it.contains("Pre-build")
                         } ?: rawBuildError.take(120)
@@ -310,14 +339,14 @@ class MainActivity : ComponentActivity() {
                     isStreaming = isStreaming,
                     isBuildingApk = isBuildingApk,
                     hasBuiltApk = hasBuiltApk,
-                    offlineModelInstalled = offlineModelInstalled,
+                    offlineModelLabel = offlineModelLabel,
                     downloadProgress = downloadProgress,
                     statusBanner = banner,
                     onToggleOffline = { next ->
                         preferOffline = next
                         store.savePreferOffline(next)
-                        banner = if (next) "Switched to LUNA OFFLINE (project & chats preserved)."
-                        else "Switched to LUNA ONLINE (project & chats preserved)."
+                        banner = if (next) "Switched to OFFLINE (project & chats preserved)."
+                        else "Switched to ONLINE (project & chats preserved)."
                     },
                     onToggleReleaseBuild = { releaseBuildMode = it },
                     onClearChat = {
@@ -376,27 +405,11 @@ class MainActivity : ComponentActivity() {
                     onExportProjectZip = {
                         zipExporter.launch("luna-project.zip")
                     },
-                    onDownloadOfflineModel = {
-                        lifecycleScope.launch {
-                            downloadProgress = 0
-                            banner = "Downloading Qwen2.5-Coder 1.5B (Apache 2.0) for offline mode..."
-                            router.downloadOfflineModel()
-                                .catch { err ->
-                                    downloadProgress = null
-                                    banner = "Download error: ${err.message}"
-                                }
-                                .collect { pct ->
-                                    downloadProgress = pct
-                                    banner = "Downloading offline model: $pct%"
-                                    if (pct == 100) {
-                                        downloadProgress = null
-                                        offlineModelInstalled = router.hasOfflineModel()
-                                        preferOffline = true
-                                        store.savePreferOffline(true)
-                                        banner = "Offline model installed! Ready to code offline."
-                                    }
-                                }
-                        }
+                    onDownload15BModel = {
+                        startModelDownload(LunaEngineRouter.MODEL_1_5B_URL, "Qwen2.5-Coder 1.5B")
+                    },
+                    onDownload3BModel = {
+                        startModelDownload(LunaEngineRouter.MODEL_3B_URL, "Qwen2.5-Coder 3B")
                     },
                     onImportOfflineModel = {
                         filePicker.launch(arrayOf("*/*"))
