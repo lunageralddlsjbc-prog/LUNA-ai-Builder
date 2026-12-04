@@ -106,9 +106,9 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_streamOffline(
     unsigned int hw_threads = std::thread::hardware_concurrency();
     int threads = (int)std::clamp(hw_threads == 0 ? 4u : hw_threads / 2, 2u, 6u);
 
-    const int max_new_tokens = 1024;
+    const int max_new_tokens = 1800;
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = std::max(2048, n_prompt + max_new_tokens + 64);
+    cparams.n_ctx = std::max(3072, n_prompt + max_new_tokens + 64);
     cparams.n_batch = std::max(256, n_prompt);
     cparams.n_threads = threads;
     cparams.n_threads_batch = threads;

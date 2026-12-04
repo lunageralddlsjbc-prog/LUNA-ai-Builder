@@ -194,7 +194,17 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
 
     private fun cleanCodeFence(raw: String): String {
         return raw.lines()
-            .filterNot { it.trim().startsWith("```") }
+            .map { line ->
+                val t = line.trim()
+                when {
+                    t.startsWith("```") -> ""
+                    t == ">>>" || t == "<<<" -> ""
+                    t.startsWith(">>> ") -> t.removePrefix(">>> ").trimStart()
+                    t.startsWith("<<<CREATE") || t.startsWith("<<<MODIFY") -> ""
+                    else -> line
+                }
+            }
+            .filter { it.isNotEmpty() }
             .joinToString("\n")
             .trim()
     }

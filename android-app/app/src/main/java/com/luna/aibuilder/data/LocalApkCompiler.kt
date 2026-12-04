@@ -38,6 +38,16 @@ class LocalApkCompiler(private val context: Context) {
 
     private fun sanitizeJavaForSdk(source: String): String {
         var s = source
+            .lines()
+            .map { line ->
+                val t = line.trim()
+                when {
+                    t == ">>>" || t == "<<<" || t.startsWith("```") -> ""
+                    t.startsWith(">>> ") -> t.removePrefix(">>> ").trimStart()
+                    else -> line
+                }
+            }
+            .joinToString("\n")
             .replace(Regex("""(?m)^\s*import\s+androidx\..*?;\s*$"""), "")
             .replace(Regex("""(?m)^\s*import\s+com\.google\.android\.material\..*?;\s*$"""), "")
             .replace(Regex("""(?m)^\s*import\s+android\.support\..*?;\s*$"""), "")
@@ -49,8 +59,26 @@ class LocalApkCompiler(private val context: Context) {
             .replace("ContextCompat.checkSelfPermission(", "checkSelfPermission(")
             .replace("ActivityCompat.requestPermissions(", "requestPermissions(")
 
-        if (!s.contains("import android.app.Activity;") && s.contains("extends Activity")) {
-            s = s.replace("package com.luna.generated;", "package com.luna.generated;\nimport android.app.Activity;")
+        val defaultImports = """
+            package com.luna.generated;
+            import android.Manifest;
+            import android.app.*;
+            import android.os.*;
+            import android.content.*;
+            import android.content.pm.*;
+            import android.view.*;
+            import android.widget.*;
+            import android.graphics.*;
+            import android.graphics.drawable.*;
+            import android.hardware.camera2.*;
+            import android.hardware.camera2.params.*;
+            import android.util.*;
+            import android.animation.*;
+            import java.util.*;
+        """.trimIndent()
+
+        if (s.contains("package com.luna.generated;")) {
+            s = s.replaceFirst("package com.luna.generated;", defaultImports)
         }
         return s
     }

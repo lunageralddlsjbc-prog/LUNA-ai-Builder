@@ -196,7 +196,7 @@ class LunaEngineRouter(private val context: Context) {
             "import android.widget.*;\n" +
             "import android.graphics.*;\n" +
             "import android.graphics.drawable.GradientDrawable;\n\n" +
-            "// Programmatic UI only (no R.layout, no androidx)\n"
+            "public class MainActivity extends Activity {\n    @Override\n    protected void onCreate(Bundle savedInstanceState) {\n        super.onCreate(savedInstanceState);\n        FrameLayout root = new FrameLayout(this);\n        root.setBackgroundColor(Color.BLACK);\n"
         } else {
             ""
         }
