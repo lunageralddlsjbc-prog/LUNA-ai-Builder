@@ -20,23 +20,29 @@ import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+
+interface NativeTokenCallback {
+    fun onTokenBytes(bytes: ByteArray)
+    fun onError(message: String)
+}
 
 object LunaLocalNativeBridge {
     init {
         System.loadLibrary("luna_local_engine")
     }
     external fun initModel(modelPath: String): Boolean
-    external fun inferOfflineBytes(prompt: String): ByteArray
+    external fun cancelInference()
+    external fun streamOffline(prompt: String, callback: NativeTokenCallback)
 }
 
 class LunaEngineRouter(private val context: Context) {
 
     companion object {
-        // Apache 2.0 Qwen2.5-Coder-1.5B-Instruct Q4_K_M (~986 MB)
         const val DEFAULT_OFFLINE_MODEL_URL =
             "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
     }
@@ -64,12 +70,19 @@ class LunaEngineRouter(private val context: Context) {
 
     fun hasOfflineModel(): Boolean = localModelFile.exists() && localModelFile.length() > 10_000_000L
 
+    fun isCloudConfigured(): Boolean = !BuildConfig.LUNA_CLOUD_BASE_URL.contains("example.com")
+
     fun resolveMode(preferOffline: Boolean): LunaExecutionMode {
         return when {
             preferOffline -> LunaExecutionMode.OFFLINE
-            isNetworkOnline() -> LunaExecutionMode.CLOUD
+            isNetworkOnline() && isCloudConfigured() -> LunaExecutionMode.CLOUD
+            isNetworkOnline() && !hasOfflineModel() -> LunaExecutionMode.CLOUD
             else -> LunaExecutionMode.OFFLINE
         }
+    }
+
+    fun cancelCurrentGeneration() {
+        LunaLocalNativeBridge.cancelInference()
     }
 
     suspend fun importLocalModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -135,6 +148,15 @@ class LunaEngineRouter(private val context: Context) {
         }
     }
 
+    private fun needsProjectContext(prompt: String): Boolean {
+        val q = prompt.lowercase()
+        val keywords = listOf(
+            "code", "file", "fix", "bug", "error", "edit", "modify", "create",
+            "build", "app", "project", "kotlin", "main", "readme", "function", "add"
+        )
+        return keywords.any { q.contains(it) }
+    }
+
     private fun runOfflineEngine(
         userMessage: String,
         projectFiles: List<ProjectFile>
@@ -143,9 +165,7 @@ class LunaEngineRouter(private val context: Context) {
             emit(
                 LunaStreamEvent.Completed(
                     "No offline model installed yet.\n\n" +
-                    "Tap the (i) Info button at the top right and choose:\n" +
-                    "• Download Luna Offline Coder (~986 MB), or\n" +
-                    "• Import a .gguf model from your phone."
+                    "Tap the (i) Info button at the top right and choose Download Offline Coder (~986 MB)."
                 )
             )
             return@flow
@@ -157,26 +177,66 @@ class LunaEngineRouter(private val context: Context) {
             return@flow
         }
 
-        val filesContext = projectFiles.take(4).joinToString("\n\n") { f ->
-            "FILE: ${f.path}\n${f.content.take(1200)}"
+        val includeCode = needsProjectContext(userMessage)
+        val contextSection = if (includeCode) {
+            val filesText = projectFiles.take(3).joinToString("\n") { f ->
+                "FILE: ${f.path}\n${f.content.take(700)}"
+            }
+            "Project files:\n$filesText\n\n"
+        } else {
+            ""
         }
 
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
-            append("You are LUNA AI, an offline software engineering assistant inside Luna AI Builder. ")
-            append("Preserve existing code. For edits use:\n")
-            append("<<<MODIFY path=\"file\"\n<<<SEARCH\nexisting\n===\nreplacement\n>>>\n")
-            append("For new files use:\n<<<CREATE path=\"file\"\ncontents\n>>>\n<|im_end|>\n")
+            append("You are LUNA AI, an integrated software assistant. Be clear and concise.")
+            if (includeCode) {
+                append(" For file edits use:\n<<<MODIFY path=\"file\"\n<<<SEARCH\nold\n===\nnew\n>>>")
+            }
+            append("<|im_end|>\n")
             append("<|im_start|>user\n")
-            append("Project files:\n").append(filesContext).append("\n\n")
-            append("Request: ").append(userMessage).append("<|im_end|>\n")
+            append(contextSection)
+            append(userMessage).append("<|im_end|>\n")
             append("<|im_start|>assistant\n")
         }
 
-        val bytes = LunaLocalNativeBridge.inferOfflineBytes(chatMlPrompt)
-        val output = String(bytes, StandardCharsets.UTF_8).trim()
-        emit(LunaStreamEvent.Completed(output))
-    }.flowOn(Dispatchers.IO)
+        val allBytes = ByteArrayOutputStream()
+        var lastLen = 0
+        var errorMsg: String? = null
+
+        val collectorFlow = callbackFlow<String> {
+            val cb = object : NativeTokenCallback {
+                override fun onTokenBytes(bytes: ByteArray) {
+                    allBytes.write(bytes)
+                    val full = String(allBytes.toByteArray(), StandardCharsets.UTF_8)
+                    if (full.length > lastLen) {
+                        val delta = full.substring(lastLen)
+                        lastLen = full.length
+                        trySend(delta)
+                    }
+                }
+
+                override fun onError(message: String) {
+                    errorMsg = message
+                    close()
+                }
+            }
+            LunaLocalNativeBridge.streamOffline(chatMlPrompt, cb)
+            close()
+            awaitClose { LunaLocalNativeBridge.cancelInference() }
+        }.flowOn(Dispatchers.IO)
+
+        collectorFlow.collect { delta ->
+            emit(LunaStreamEvent.Token(delta))
+        }
+
+        if (errorMsg != null) {
+            emit(LunaStreamEvent.Error(errorMsg!!))
+        } else {
+            val finalOutput = String(allBytes.toByteArray(), StandardCharsets.UTF_8).trim()
+            emit(LunaStreamEvent.Completed(finalOutput.ifEmpty { "(Stopped)" }))
+        }
+    }
 
     private fun runCloudEngine(
         conversationId: String,
@@ -184,6 +244,16 @@ class LunaEngineRouter(private val context: Context) {
         projectFiles: List<ProjectFile>,
         history: List<ChatMessage>
     ): Flow<LunaStreamEvent> = callbackFlow {
+        if (!isCloudConfigured()) {
+            trySend(
+                LunaStreamEvent.Error(
+                    "Luna Cloud backend URL is not deployed yet (still set to example.com). Tap the chip at the top to switch to LUNA OFFLINE."
+                )
+            )
+            close()
+            return@callbackFlow
+        }
+
         val treeArr = JSONArray(projectFiles.map { it.path })
         val filesArr = JSONArray().apply {
             projectFiles.take(12).forEach { f ->
@@ -238,7 +308,7 @@ class LunaEngineRouter(private val context: Context) {
 
             override fun onFailure(es: EventSource, t: Throwable?, response: Response?) {
                 val msg = t?.localizedMessage ?: "Luna Cloud unavailable (HTTP ${response?.code})"
-                trySend(LunaStreamEvent.Error("$msg — Tap LUNA CLOUD chip to switch to LUNA OFFLINE, or configure your backend URL."))
+                trySend(LunaStreamEvent.Error("$msg — Tap chip to switch to LUNA OFFLINE."))
                 close()
             }
         }

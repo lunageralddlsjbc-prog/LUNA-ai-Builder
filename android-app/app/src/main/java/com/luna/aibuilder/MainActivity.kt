@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var patchEngine: ProjectPatchEngine
     private lateinit var router: LunaEngineRouter
+    private lateinit var store: ConversationStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,10 +28,13 @@ class MainActivity : ComponentActivity() {
         patchEngine = ProjectPatchEngine(File(filesDir, "luna_workspace"))
         patchEngine.seedSampleProjectIfEmpty()
         router = LunaEngineRouter(applicationContext)
+        store = ConversationStore(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                var preferOffline by remember { mutableStateOf(true) }
+                var preferOffline by remember {
+                    mutableStateOf(store.loadPreferOffline(defaultValue = true))
+                }
                 var files by remember { mutableStateOf(patchEngine.listProjectFiles()) }
                 var isStreaming by remember { mutableStateOf(false) }
                 var offlineModelInstalled by remember { mutableStateOf(router.hasOfflineModel()) }
@@ -58,14 +62,21 @@ class MainActivity : ComponentActivity() {
 
                 val activeMode = router.resolveMode(preferOffline)
                 val messages = remember {
-                    mutableStateListOf(
-                        ChatMessage(
-                            id = "welcome",
-                            isUser = false,
-                            text = "Welcome to Luna AI Builder. No API keys or external accounts needed. Tap (i) at top right to download the Offline Coder model (~986 MB) or switch to Cloud once your backend is live.",
-                            modeUsed = activeMode
-                        )
-                    )
+                    val saved = store.loadMessages(patchEngine)
+                    mutableStateListOf<ChatMessage>().apply {
+                        if (saved.isNotEmpty()) {
+                            addAll(saved)
+                        } else {
+                            add(
+                                ChatMessage(
+                                    id = "welcome",
+                                    isUser = false,
+                                    text = "Welcome to Luna AI Builder. No API keys or external accounts needed. Saved chats and your offline model stay ready.",
+                                    modeUsed = activeMode
+                                )
+                            )
+                        }
+                    }
                 }
 
                 LunaBuilderScreen(
@@ -77,7 +88,29 @@ class MainActivity : ComponentActivity() {
                     offlineModelInstalled = offlineModelInstalled,
                     downloadProgress = downloadProgress,
                     statusBanner = banner,
-                    onToggleOffline = { preferOffline = it },
+                    onToggleOffline = { next ->
+                        preferOffline = next
+                        store.savePreferOffline(next)
+                    },
+                    onClearChat = {
+                        store.clearMessages()
+                        messages.clear()
+                        messages.add(
+                            ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                isUser = false,
+                                text = "Chat cleared. Ready for your next build!",
+                                modeUsed = router.resolveMode(preferOffline)
+                            )
+                        )
+                        store.saveMessages(messages)
+                    },
+                    onStopGenerating = {
+                        router.cancelCurrentGeneration()
+                    },
+                    onNavigateBackToBackground = {
+                        moveTaskToBack(true)
+                    },
                     onDownloadOfflineModel = {
                         lifecycleScope.launch {
                             downloadProgress = 0
@@ -94,6 +127,7 @@ class MainActivity : ComponentActivity() {
                                         downloadProgress = null
                                         offlineModelInstalled = router.hasOfflineModel()
                                         preferOffline = true
+                                        store.savePreferOffline(true)
                                         banner = "Offline model installed! Ready to code offline."
                                     }
                                 }
@@ -106,7 +140,8 @@ class MainActivity : ComponentActivity() {
                         val modeNow = router.resolveMode(preferOffline)
                         messages.add(ChatMessage(UUID.randomUUID().toString(), true, prompt, modeNow))
                         val replyId = UUID.randomUUID().toString()
-                        messages.add(ChatMessage(replyId, false, "Thinking...", modeNow))
+                        messages.add(ChatMessage(replyId, false, "Loading Luna Local Engine...", modeNow))
+                        store.saveMessages(messages)
                         isStreaming = true
                         banner = null
 
@@ -127,10 +162,12 @@ class MainActivity : ComponentActivity() {
                                                 text = event.fullText,
                                                 proposedPatches = patches
                                             )
+                                            store.saveMessages(messages)
                                             isStreaming = false
                                         }
                                         is LunaStreamEvent.Error -> {
                                             messages[idx] = messages[idx].copy(text = event.message)
+                                            store.saveMessages(messages)
                                             isStreaming = false
                                         }
                                     }
@@ -145,6 +182,7 @@ class MainActivity : ComponentActivity() {
                             val idx = messages.indexOfFirst { it.id == msgId }
                             if (idx != -1) {
                                 messages[idx] = messages[idx].copy(patchesApplied = true)
+                                store.saveMessages(messages)
                             }
                         }.onFailure { err ->
                             banner = "Patch rejected: ${err.message}"

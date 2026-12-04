@@ -1,17 +1,21 @@
 package com.luna.aibuilder.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,14 +40,33 @@ fun LunaBuilderScreen(
     statusBanner: String?,
     onToggleOffline: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
+    onStopGenerating: () -> Unit,
+    onClearChat: () -> Unit,
     onApplyPatches: (String, List<CodePatch>) -> Unit,
     onDownloadOfflineModel: () -> Unit,
-    onImportOfflineModel: () -> Unit
+    onImportOfflineModel: () -> Unit,
+    onNavigateBackToBackground: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var openedFile by remember { mutableStateOf<ProjectFile?>(null) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    BackHandler {
+        when {
+            openedFile != null -> openedFile = null
+            showAboutDialog -> showAboutDialog = false
+            selectedTab == 1 -> selectedTab = 0
+            else -> onNavigateBackToBackground()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -67,6 +90,9 @@ fun LunaBuilderScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onClearChat) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "Clear Chat")
+                    }
                     IconButton(onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }) {
                         Icon(Icons.Default.Code, contentDescription = "Project Files")
                     }
@@ -103,6 +129,7 @@ fun LunaBuilderScreen(
 
             if (selectedTab == 0) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -132,16 +159,27 @@ fun LunaBuilderScreen(
                         maxLines = 4
                     )
                     Spacer(Modifier.width(8.dp))
-                    FilledIconButton(
-                        onClick = {
-                            if (input.isNotBlank() && !isStreaming) {
-                                onSendMessage(input.trim())
-                                input = ""
-                            }
-                        },
-                        enabled = !isStreaming && input.isNotBlank()
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    if (isStreaming) {
+                        FilledIconButton(
+                            onClick = onStopGenerating,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = "Stop")
+                        }
+                    } else {
+                        FilledIconButton(
+                            onClick = {
+                                if (input.isNotBlank()) {
+                                    onSendMessage(input.trim())
+                                    input = ""
+                                }
+                            },
+                            enabled = input.isNotBlank()
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        }
                     }
                 }
             } else {

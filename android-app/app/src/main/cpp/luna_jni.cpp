@@ -2,7 +2,9 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <atomic>
 #include <algorithm>
+#include <thread>
 #include <android/log.h>
 #include "llama.h"
 
@@ -12,6 +14,7 @@
 static std::mutex g_mutex;
 static llama_model * g_model = nullptr;
 static std::string g_loaded_path;
+static std::atomic<bool> g_cancel{false};
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luna_aibuilder_data_LunaLocalNativeBridge_initModel(
@@ -46,21 +49,41 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_initModel(
     return JNI_TRUE;
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_luna_aibuilder_data_LunaLocalNativeBridge_inferOfflineBytes(
-        JNIEnv* env, jobject /* this */, jstring prompt) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+extern "C" JNIEXPORT void JNICALL
+Java_com_luna_aibuilder_data_LunaLocalNativeBridge_cancelInference(
+        JNIEnv* /* env */, jobject /* this */) {
+    g_cancel.store(true);
+}
 
-    auto makeBytes = [&](const std::string& s) -> jbyteArray {
-        jbyteArray arr = env->NewByteArray((jsize)s.size());
-        if (arr != nullptr && !s.empty()) {
-            env->SetByteArrayRegion(arr, 0, (jsize)s.size(), reinterpret_cast<const jbyte*>(s.data()));
+extern "C" JNIEXPORT void JNICALL
+Java_com_luna_aibuilder_data_LunaLocalNativeBridge_streamOffline(
+        JNIEnv* env, jobject /* this */, jstring prompt, jobject callback) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_cancel.store(false);
+
+    jclass cbClass = env->GetObjectClass(callback);
+    jmethodID onTokenMethod = env->GetMethodID(cbClass, "onTokenBytes", "([B)V");
+    jmethodID onErrorMethod = env->GetMethodID(cbClass, "onError", "(Ljava/lang/String;)V");
+
+    auto sendBytes = [&](const char* data, size_t len) {
+        if (len == 0) return;
+        jbyteArray arr = env->NewByteArray((jsize)len);
+        if (arr != nullptr) {
+            env->SetByteArrayRegion(arr, 0, (jsize)len, reinterpret_cast<const jbyte*>(data));
+            env->CallVoidMethod(callback, onTokenMethod, arr);
+            env->DeleteLocalRef(arr);
         }
-        return arr;
+    };
+
+    auto sendError = [&](const char* msg) {
+        jstring jmsg = env->NewStringUTF(msg);
+        env->CallVoidMethod(callback, onErrorMethod, jmsg);
+        env->DeleteLocalRef(jmsg);
     };
 
     if (g_model == nullptr) {
-        return makeBytes("Error: Local model is not loaded.");
+        sendError("Local model is not loaded.");
+        return;
     }
 
     const char* rawPrompt = env->GetStringUTFChars(prompt, nullptr);
@@ -70,24 +93,30 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_inferOfflineBytes(
     const llama_vocab* vocab = llama_model_get_vocab(g_model);
     const int n_prompt = -llama_tokenize(vocab, promptStr.c_str(), (int32_t)promptStr.size(), nullptr, 0, true, true);
     if (n_prompt <= 0) {
-        return makeBytes("Error: Failed to tokenize prompt.");
+        sendError("Failed to tokenize prompt.");
+        return;
     }
 
     std::vector<llama_token> prompt_tokens(n_prompt);
     if (llama_tokenize(vocab, promptStr.c_str(), (int32_t)promptStr.size(), prompt_tokens.data(), (int32_t)prompt_tokens.size(), true, true) < 0) {
-        return makeBytes("Error: Tokenization error.");
+        sendError("Tokenization error.");
+        return;
     }
 
-    const int max_new_tokens = 384;
+    unsigned int hw_threads = std::thread::hardware_concurrency();
+    int threads = (int)std::clamp(hw_threads == 0 ? 4u : hw_threads / 2, 2u, 6u);
+
+    const int max_new_tokens = 256;
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = std::max(2048, n_prompt + max_new_tokens + 64);
-    cparams.n_batch = std::max(512, n_prompt);
-    cparams.n_threads = 4;
-    cparams.n_threads_batch = 4;
+    cparams.n_ctx = std::max(1024, n_prompt + max_new_tokens + 64);
+    cparams.n_batch = std::max(256, n_prompt);
+    cparams.n_threads = threads;
+    cparams.n_threads_batch = threads;
 
     llama_context* ctx = llama_init_from_model(g_model, cparams);
     if (ctx == nullptr) {
-        return makeBytes("Error: Not enough RAM to create inference context.");
+        sendError("Not enough RAM to create inference context.");
+        return;
     }
 
     auto sparams = llama_sampler_chain_default_params();
@@ -96,31 +125,30 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_inferOfflineBytes(
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
 
-    std::string output;
     llama_batch batch = llama_batch_get_one(prompt_tokens.data(), (int32_t)prompt_tokens.size());
     if (llama_decode(ctx, batch) != 0) {
         llama_sampler_free(smpl);
         llama_free(ctx);
-        return makeBytes("Error: Failed during prompt evaluation.");
+        sendError("Failed during prompt evaluation.");
+        return;
     }
 
     for (int i = 0; i < max_new_tokens; ++i) {
+        if (g_cancel.load()) break;
+
         llama_token tok = llama_sampler_sample(smpl, ctx, -1);
-        if (llama_vocab_is_eog(vocab, tok)) {
-            break;
-        }
+        if (llama_vocab_is_eog(vocab, tok)) break;
+
         char buf[256];
         int n = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, true);
         if (n > 0) {
-            output.append(buf, n);
+            sendBytes(buf, (size_t)n);
         }
+
         batch = llama_batch_get_one(&tok, 1);
-        if (llama_decode(ctx, batch) != 0) {
-            break;
-        }
+        if (llama_decode(ctx, batch) != 0) break;
     }
 
     llama_sampler_free(smpl);
     llama_free(ctx);
-    return makeBytes(output.empty() ? "(No response generated)" : output);
 }
