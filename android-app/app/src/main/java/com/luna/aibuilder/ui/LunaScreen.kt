@@ -1,0 +1,246 @@
+package com.luna.aibuilder.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.luna.aibuilder.data.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LunaBuilderScreen(
+    messages: List<ChatMessage>,
+    projectFiles: List<ProjectFile>,
+    activeMode: LunaExecutionMode,
+    preferOffline: Boolean,
+    isStreaming: Boolean,
+    statusBanner: String?,
+    onToggleOffline: (Boolean) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onApplyPatches: (String, List<CodePatch>) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var openedFile by remember { mutableStateOf<ProjectFile?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("LUNA AI", fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        AssistChip(
+                            onClick = { onToggleOffline(!preferOffline) },
+                            label = { Text(activeMode.badge, fontSize = 11.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (activeMode == LunaExecutionMode.CLOUD)
+                                        Icons.Default.Cloud else Icons.Default.PhoneAndroid,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }) {
+                        Icon(Icons.Default.Code, contentDescription = "Project Files")
+                    }
+                    IconButton(onClick = { showAboutDialog = true }) {
+                        Icon(Icons.Default.Info, contentDescription = "About Luna AI")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (statusBanner != null) {
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Text(
+                        text = statusBanner,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            if (selectedTab == 0) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        MessageBubble(
+                            message = msg,
+                            onApply = { onApplyPatches(msg.id, msg.proposedPatches) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Ask Luna AI to build, modify, or debug...") },
+                        maxLines = 4
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilledIconButton(
+                        onClick = {
+                            if (input.isNotBlank() && !isStreaming) {
+                                onSendMessage(input.trim())
+                                input = ""
+                            }
+                        },
+                        enabled = !isStreaming && input.isNotBlank()
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        Text(
+                            "Local Workspace (${projectFiles.size} files)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    items(projectFiles, key = { it.path }) { file ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { openedFile = file }
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(file.path, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    file.content.take(120).replace("\n", " "),
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (openedFile != null) {
+        AlertDialog(
+            onDismissRequest = { openedFile = null },
+            title = { Text(openedFile!!.path) },
+            text = {
+                Text(
+                    openedFile!!.content,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { openedFile = null }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("About Luna AI Engine") },
+            text = {
+                Text(
+                    "Luna AI is a first-party integrated engineering engine.\n\n" +
+                    "• No external AI accounts or user API keys required.\n" +
+                    "• Cloud Mode connects exclusively to Luna's owner-hosted backend running open-weight models (such as Qwen3-Coder, Apache 2.0).\n" +
+                    "• Offline Mode runs compatible local GGUF models directly on-device and keeps local project editing available without internet."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) { Text("OK") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MessageBubble(message: ChatMessage, onApply: () -> Unit) {
+    val bg = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
+    else MaterialTheme.colorScheme.surfaceVariant
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 330.dp)
+                .background(bg, RoundedCornerShape(14.dp))
+                .padding(12.dp)
+        ) {
+            Column {
+                Text(
+                    text = if (message.isUser) "You" else "Luna AI • ${message.modeUsed.badge}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(message.text, fontSize = 14.sp)
+
+                if (message.proposedPatches.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = onApply,
+                        enabled = !message.patchesApplied
+                    ) {
+                        Text(
+                            if (message.patchesApplied) "Changes Applied"
+                            else "Apply ${message.proposedPatches.size} Verified Patch(es)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
