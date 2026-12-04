@@ -208,10 +208,10 @@ class MainActivity : ComponentActivity() {
                                             messages[idx] = messages[idx].copy(text = acc.toString())
                                         }
                                         is LunaStreamEvent.Completed -> {
-                                            val patches = patchEngine.parsePatches(event.fullText)
+                                            val patches = patchEngine.parsePatches(event.fullText); var autoApplied = false; var displayText = event.fullText; if (patches.isNotEmpty()) { val applyRes = patchEngine.applyPatchesSafely(patches); if (applyRes.isSuccess) { autoApplied = true; files = patchEngine.listProjectFiles(); val touched = patches.joinToString { when(it) { is CodePatch.Create -> it.path; is CodePatch.Modify -> it.path } }; displayText = "App updated automatically!\nFiles updated: " + touched + "\n\nTap Build APK (if server connected) or Export ZIP to compile." } }
                                             messages[idx] = messages[idx].copy(
-                                                text = event.fullText,
-                                                proposedPatches = patches
+                                                text = displayText,
+                                                proposedPatches = patches, patchesApplied = autoApplied
                                             )
                                             store.saveMessages(messages)
                                             isStreaming = false

@@ -148,11 +148,11 @@ class LunaEngineRouter(private val context: Context) {
         }
     }
 
-    private fun needsProjectContext(prompt: String): Boolean {
+    private fun isBuildOrCodeRequest(prompt: String): Boolean {
         val q = prompt.lowercase()
         val keywords = listOf(
             "code", "file", "fix", "bug", "error", "edit", "modify", "create",
-            "build", "app", "project", "kotlin", "main", "readme", "function", "add", "apk"
+            "build", "app", "project", "kotlin", "main", "ui", "screen", "add", "apk", "make"
         )
         return keywords.any { q.contains(it) }
     }
@@ -165,8 +165,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!hasOfflineModel()) {
             emit(
                 LunaStreamEvent.Completed(
-                    "No offline model installed yet.\n\n" +
-                    "Tap the (i) Info button at the top right and choose Download Offline Coder (~986 MB)."
+                    "No offline model installed yet. Tap (i) at top right to download Offline Coder."
                 )
             )
             return@flow
@@ -178,38 +177,45 @@ class LunaEngineRouter(private val context: Context) {
             return@flow
         }
 
-        val includeCode = needsProjectContext(userMessage)
-        val contextSection = if (includeCode) {
-            val filesText = projectFiles.take(3).joinToString("\n") { f ->
-                "FILE: ${f.path}\n${f.content.take(550)}"
-            }
-            "Current project files:\n$filesText\n\n"
-        } else {
-            ""
-        }
+        val buildMode = isBuildOrCodeRequest(userMessage)
+        val mainActivity = projectFiles.firstOrNull { it.path.endsWith("MainActivity.kt") }
+        val manifest = projectFiles.firstOrNull { it.path.endsWith("AndroidManifest.xml") }
 
-        // Keep last 4 completed turns before the newly appended user/thinking placeholders
+        val contextSection = if (buildMode && mainActivity != null) {
+            buildString {
+                append("Workspace files you will update:\n")
+                append("FILE: ${mainActivity.path}\n${mainActivity.content.take(900)}\n")
+                if (manifest != null) {
+                    append("FILE: ${manifest.path}\n${manifest.content.take(400)}\n")
+                }
+                append("\n")
+            }
+        } else ""
+
+        // Keep last 2 turns only so offline prompt evaluation stays fast
         val pastTurns = history
             .dropLast(2)
             .filter { it.id != "welcome" && it.text.isNotBlank() }
-            .takeLast(4)
+            .takeLast(2)
 
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
-            append("You are LUNA AI inside Luna AI Builder. Be honest and concise. ")
-            append("You can design apps, write and modify code files, explain code, and fix bugs. ")
-            append("You CANNOT compile a binary .apk directly inside offline mode yet; to build an APK, ")
-            append("tell the user to export the project ZIP from the Files tab and compile with Android Studio or GitHub Actions.")
-            if (includeCode) {
-                append("\nTo modify existing files use:\n<<<MODIFY path=\"file\"\n<<<SEARCH\nold\n===\nnew\n>>>")
-                append("\nTo create new files use:\n<<<CREATE path=\"file\"\ncontent\n>>>")
+            if (buildMode) {
+                append("You are LUNA AI, an Android Jetpack Compose app generator inside Luna AI Builder. ")
+                append("NEVER write step-by-step terminal or Android Studio instructions. ")
+                append("ALWAYS output file blocks using <<<CREATE path=\"...\">>> so Luna applies them to the project automatically. ")
+                append("Update app/src/main/java/com/luna/generated/MainActivity.kt (package com.luna.generated) with complete, compilable Jetpack Compose code:\n")
+                append("<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.kt\"\n")
+                append("package com.luna.generated\n...full Kotlin file...\n>>>")
+            } else {
+                append("You are LUNA AI, an integrated software assistant. Be clear and concise.")
             }
             append("<|im_end|>\n")
 
             pastTurns.forEach { msg ->
                 val role = if (msg.isUser) "user" else "assistant"
                 append("<|im_start|>").append(role).append("\n")
-                append(msg.text.take(400)).append("<|im_end|>\n")
+                append(msg.text.take(250)).append("<|im_end|>\n")
             }
 
             append("<|im_start|>user\n")
@@ -265,7 +271,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!isCloudConfigured()) {
             trySend(
                 LunaStreamEvent.Error(
-                    "Luna Cloud backend URL is not deployed yet (still set to example.com). Tap the chip at the top to switch to LUNA OFFLINE."
+                    "Luna Cloud backend URL is not deployed yet. Tap the chip at the top to switch to LUNA OFFLINE."
                 )
             )
             close()
