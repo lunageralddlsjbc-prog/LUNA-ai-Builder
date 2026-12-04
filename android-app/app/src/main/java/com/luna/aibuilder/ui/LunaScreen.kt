@@ -100,7 +100,7 @@ fun LunaBuilderScreen(
                         Spacer(Modifier.width(8.dp))
                         AssistChip(
                             onClick = { onToggleOffline(!preferOffline) },
-                            label = { Text(activeMode.badge, fontSize = 11.sp) },
+                            label = { Text(if (activeMode == LunaExecutionMode.CLOUD) "ONLINE" else "OFFLINE", fontSize = 11.sp, maxLines = 1, softWrap = false) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = if (activeMode == LunaExecutionMode.CLOUD)
