@@ -152,9 +152,18 @@ class LunaEngineRouter(private val context: Context) {
         val q = prompt.lowercase()
         val keywords = listOf(
             "code", "file", "fix", "bug", "error", "edit", "modify", "create",
-            "build", "app", "project", "java", "main", "ui", "screen", "add", "apk", "make"
+            "build", "app", "project", "java", "main", "ui", "screen", "add",
+            "apk", "make", "camera", "calculator", "design", "button"
         )
         return keywords.any { q.contains(it) }
+    }
+
+    private fun sanitizeUserBuildPrompt(prompt: String): String {
+        return prompt
+            .replace(Regex("(?i)do\\s+not\\s+show\\s+code\\.?"), "")
+            .replace(Regex("(?i)don't\\s+show\\s+code\\.?"), "")
+            .replace(Regex("(?i)just\\s+build\\s+the\\s+apk\\.?"), "Implement this Android app completely in MainActivity.java.")
+            .trim()
     }
 
     private fun runOfflineEngine(
@@ -178,44 +187,54 @@ class LunaEngineRouter(private val context: Context) {
         }
 
         val buildMode = isBuildOrCodeRequest(userMessage)
+        val cleanRequest = if (buildMode) sanitizeUserBuildPrompt(userMessage) else userMessage
         val mainActivity = projectFiles.firstOrNull { it.path.endsWith("MainActivity.java") }
 
-        val contextSection = if (buildMode && mainActivity != null) {
-            "Existing MainActivity.java:\n${mainActivity.content.take(900)}\n\n"
-        } else ""
-
-        val pastTurns = history
-            .dropLast(2)
-            .filter { it.id != "welcome" && it.text.isNotBlank() }
-            .takeLast(2)
+        val assistantPrefill = if (buildMode) {
+            "<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.java\"\n" +
+            "package com.luna.generated;\n\n"
+        } else {
+            ""
+        }
 
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
             if (buildMode) {
-                append("You are LUNA AI, an Android Java app builder inside Luna AI Builder. ")
-                append("NEVER write terminal or Android Studio instructions. ")
-                append("Use ONLY standard Android SDK classes (android.app.Activity, LinearLayout, RelativeLayout, FrameLayout, TextView, Button, EditText, ImageView, GradientDrawable, Color, Gravity) — NO AndroidX, NO Jetpack Compose, NO Kotlin. ")
-                append("Output the complete updated file inside:\n")
-                append("<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.java\"\n")
-                append("package com.luna.generated;\n...valid Java 8 class MainActivity extends Activity...\n>>>")
+                append("Write complete, valid Java 8 Android code for MainActivity extending android.app.Activity. ")
+                append("Use ONLY standard Android SDK classes (android.app.Activity, android.os.Bundle, android.view.*, android.widget.*, android.graphics.*, android.graphics.drawable.GradientDrawable, android.hardware.camera2.*, android.content.pm.PackageManager). ")
+                append("Do NOT use AndroidX, Jetpack Compose, R.layout, or external libraries. ")
+                append("End the file cleanly with >>> on its own line.")
             } else {
                 append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Be clear and concise.")
             }
             append("<|im_end|>\n")
 
-            pastTurns.forEach { msg ->
-                val role = if (msg.isUser) "user" else "assistant"
-                append("<|im_start|>").append(role).append("\n")
-                append(msg.text.take(250)).append("<|im_end|>\n")
+            if (!buildMode) {
+                history
+                    .dropLast(2)
+                    .filter { it.id != "welcome" && it.text.isNotBlank() }
+                    .takeLast(2)
+                    .forEach { msg ->
+                        val role = if (msg.isUser) "user" else "assistant"
+                        append("<|im_start|>").append(role).append("\n")
+                        append(msg.text.take(250)).append("<|im_end|>\n")
+                    }
             }
 
             append("<|im_start|>user\n")
-            append(contextSection)
-            append(userMessage).append("<|im_end|>\n")
+            if (buildMode && mainActivity != null && userMessage.lowercase().contains("fix")) {
+                append("Current MainActivity.java:\n").append(mainActivity.content.take(1100)).append("\n\n")
+            }
+            append(cleanRequest).append("<|im_end|>\n")
             append("<|im_start|>assistant\n")
+            append(assistantPrefill)
         }
 
         val allBytes = ByteArrayOutputStream()
+        if (assistantPrefill.isNotEmpty()) {
+            emit(LunaStreamEvent.Token("Generating your Android app code...\n"))
+        }
+
         var lastLen = 0
         var errorMsg: String? = null
 
@@ -242,14 +261,24 @@ class LunaEngineRouter(private val context: Context) {
         }.flowOn(Dispatchers.IO)
 
         collectorFlow.collect { delta ->
-            emit(LunaStreamEvent.Token(delta))
+            if (!buildMode) {
+                emit(LunaStreamEvent.Token(delta))
+            } else if (lastLen % 40 < 8) {
+                emit(LunaStreamEvent.Token("Generating app code... ($lastLen chars)"))
+            }
         }
 
         if (errorMsg != null) {
             emit(LunaStreamEvent.Error(errorMsg!!))
         } else {
-            val finalOutput = String(allBytes.toByteArray(), StandardCharsets.UTF_8).trim()
-            emit(LunaStreamEvent.Completed(finalOutput.ifEmpty { "(Stopped)" }))
+            val generated = String(allBytes.toByteArray(), StandardCharsets.UTF_8).trim()
+            val fullOutput = if (buildMode) {
+                val combined = assistantPrefill + generated
+                if (combined.endsWith(">>>")) combined else "$combined\n>>>"
+            } else {
+                generated
+            }
+            emit(LunaStreamEvent.Completed(fullOutput.ifEmpty { "(Stopped)" }))
         }
     }
 

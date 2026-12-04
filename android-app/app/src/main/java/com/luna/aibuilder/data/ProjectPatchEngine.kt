@@ -14,7 +14,7 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
     )
 
     private val createRegex = Regex(
-        """<<<CREATE path="([^"]+)"\r?\n(.*?)\r?\n>>>""",
+        """<<<CREATE path="([^"]+)"\r?\n(.*?)(?:\r?\n>>>|$)""",
         setOf(RegexOption.DOT_MATCHES_ALL)
     )
 
@@ -106,6 +106,58 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
         )
     }
 
+    fun applyPromptMetadata(prompt: String) {
+        val nameMatch = Regex("""(?im)app\s*name\s*:\s*([A-Za-z0-9 _-]{2,32})""").find(prompt)
+        val appName = nameMatch?.groupValues?.get(1)?.trim()
+
+        val q = prompt.lowercase()
+        val needsCamera = q.contains("camera") || q.contains("photo") || q.contains("cam")
+
+        if (appName != null) {
+            writeRel(
+                "app/src/main/res/values/strings.xml",
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <resources>
+                    <string name="app_name">$appName</string>
+                </resources>
+                """.trimIndent()
+            )
+        }
+
+        val label = appName ?: "Luna App"
+        val camPerm = if (needsCamera) {
+            """
+                <uses-permission android:name="android.permission.CAMERA" />
+                <uses-feature android:name="android.hardware.camera" android:required="false" />
+            """.trimIndent()
+        } else ""
+
+        writeRel(
+            "app/src/main/AndroidManifest.xml",
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                package="com.luna.generated">
+                <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+                $camPerm
+                <application
+                    android:label="$label"
+                    android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                    <activity
+                        android:name=".MainActivity"
+                        android:exported="true">
+                        <intent-filter>
+                            <action android:name="android.intent.action.MAIN" />
+                            <category android:name="android.intent.category.LAUNCHER" />
+                        </intent-filter>
+                    </activity>
+                </application>
+            </manifest>
+            """.trimIndent()
+        )
+    }
+
     private fun writeRel(relPath: String, content: String) {
         val f = File(workspaceRoot, relPath)
         f.parentFile?.mkdirs()
@@ -138,24 +190,34 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
         "Exported ${files.size} project file(s) to ZIP."
     }
 
+    private fun cleanCodeFence(raw: String): String {
+        return raw.lines()
+            .filterNot { it.trim().startsWith("```") }
+            .joinToString("\n")
+            .trim()
+    }
+
     fun parsePatches(aiOutput: String): List<CodePatch> {
         val patches = mutableListOf<CodePatch>()
         modifyRegex.findAll(aiOutput).forEach { m ->
             patches.add(
                 CodePatch.Modify(
                     path = m.groupValues[1],
-                    searchBlock = m.groupValues[2],
-                    replaceBlock = m.groupValues[3]
+                    searchBlock = cleanCodeFence(m.groupValues[2]),
+                    replaceBlock = cleanCodeFence(m.groupValues[3])
                 )
             )
         }
         createRegex.findAll(aiOutput).forEach { m ->
-            patches.add(
-                CodePatch.Create(
-                    path = m.groupValues[1],
-                    content = m.groupValues[2]
+            val cleaned = cleanCodeFence(m.groupValues[2])
+            if (cleaned.contains("class MainActivity")) {
+                patches.add(
+                    CodePatch.Create(
+                        path = m.groupValues[1],
+                        content = cleaned
+                    )
                 )
-            )
+            }
         }
         return patches
     }

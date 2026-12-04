@@ -84,6 +84,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                suspend fun compileCurrentWorkspace(replyIdx: Int? = null) {
+                    isBuildingApk = true
+                    banner = "Compiling APK on your phone..."
+                    val latestFiles = patchEngine.listProjectFiles()
+                    files = latestFiles
+                    apkBuilder.buildApkLocallyOnPhone(latestFiles)
+                        .onSuccess {
+                            hasBuiltApk = true
+                            banner = "APK built successfully! Tap Install APK or Save."
+                            if (replyIdx != null && replyIdx in messages.indices) {
+                                messages[replyIdx] = messages[replyIdx].copy(
+                                    text = "Your app APK is built and ready! Tap Install APK or Save above."
+                                )
+                                store.saveMessages(messages)
+                            }
+                        }
+                        .onFailure { err ->
+                            banner = "Compile error: ${err.message?.take(180)}"
+                            if (replyIdx != null && replyIdx in messages.indices) {
+                                messages[replyIdx] = messages[replyIdx].copy(
+                                    text = "Code generated, but compile hit an error:\n${err.message?.take(500)}\n\nSend \"fix compile error\" to let Luna repair it."
+                                )
+                                store.saveMessages(messages)
+                            }
+                        }
+                    isBuildingApk = false
+                }
+
                 val activeMode = router.resolveMode(preferOffline)
                 val messages = remember {
                     val saved = store.loadMessages(patchEngine)
@@ -95,7 +123,7 @@ class MainActivity : ComponentActivity() {
                                 ChatMessage(
                                     id = "welcome",
                                     isUser = false,
-                                    text = "Welcome to Luna AI Builder. Tell me what app to build, tap Apply, then tap Build APK / Install APK or Export ZIP.",
+                                    text = "Welcome to Luna AI Builder. Describe the app you want and Luna will build the APK directly on your phone.",
                                     modeUsed = activeMode
                                 )
                             )
@@ -125,7 +153,7 @@ class MainActivity : ComponentActivity() {
                             ChatMessage(
                                 id = UUID.randomUUID().toString(),
                                 isUser = false,
-                                text = "Chat cleared. Ready for your next build!",
+                                text = "Chat cleared. Ready for your next app!",
                                 modeUsed = router.resolveMode(preferOffline)
                             )
                         )
@@ -139,17 +167,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onBuildApk = {
                         lifecycleScope.launch {
-                            isBuildingApk = true
-                            banner = "Compiling APK directly on your phone..."
-                            apkBuilder.buildApkLocallyOnPhone(files)
-                                .onSuccess {
-                                    hasBuiltApk = true
-                                    banner = "APK built successfully! Tap Install APK or Save."
-                                }
-                                .onFailure { err ->
-                                    banner = err.message
-                                }
-                            isBuildingApk = false
+                            compileCurrentWorkspace()
                         }
                     },
                     onInstallApk = {
@@ -189,9 +207,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onSendMessage = { prompt ->
                         val modeNow = router.resolveMode(preferOffline)
+                        patchEngine.applyPromptMetadata(prompt)
+                        files = patchEngine.listProjectFiles()
+
                         messages.add(ChatMessage(UUID.randomUUID().toString(), true, prompt, modeNow))
                         val replyId = UUID.randomUUID().toString()
-                        messages.add(ChatMessage(replyId, false, "Thinking...", modeNow))
+                        messages.add(ChatMessage(replyId, false, "Building your app...", modeNow))
                         store.saveMessages(messages)
                         isStreaming = true
                         banner = null
@@ -204,17 +225,35 @@ class MainActivity : ComponentActivity() {
                                     if (idx == -1) return@collect
                                     when (event) {
                                         is LunaStreamEvent.Token -> {
-                                            acc.append(event.text)
-                                            messages[idx] = messages[idx].copy(text = acc.toString())
+                                            if (event.text.startsWith("Generating app code")) {
+                                                messages[idx] = messages[idx].copy(text = event.text)
+                                            } else {
+                                                acc.append(event.text)
+                                                messages[idx] = messages[idx].copy(text = acc.toString())
+                                            }
                                         }
                                         is LunaStreamEvent.Completed -> {
-                                            val patches = patchEngine.parsePatches(event.fullText); var autoApplied = false; var displayText = event.fullText; if (patches.isNotEmpty()) { val applyRes = patchEngine.applyPatchesSafely(patches); if (applyRes.isSuccess) { autoApplied = true; files = patchEngine.listProjectFiles(); val touched = patches.joinToString { when(it) { is CodePatch.Create -> it.path; is CodePatch.Modify -> it.path } }; displayText = "App updated automatically!\nFiles updated: " + touched + "\n\nTap Build APK (if server connected) or Export ZIP to compile." } }
+                                            val patches = patchEngine.parsePatches(event.fullText)
+                                            isStreaming = false
+                                            if (patches.isNotEmpty()) {
+                                                val applyRes = patchEngine.applyPatchesSafely(patches)
+                                                if (applyRes.isSuccess) {
+                                                    files = patchEngine.listProjectFiles()
+                                                    messages[idx] = messages[idx].copy(
+                                                        text = "Code generated & applied! Compiling APK...",
+                                                        proposedPatches = patches,
+                                                        patchesApplied = true
+                                                    )
+                                                    store.saveMessages(messages)
+                                                    compileCurrentWorkspace(idx)
+                                                    return@collect
+                                                }
+                                            }
                                             messages[idx] = messages[idx].copy(
-                                                text = displayText,
-                                                proposedPatches = patches, patchesApplied = autoApplied
+                                                text = event.fullText,
+                                                proposedPatches = patches
                                             )
                                             store.saveMessages(messages)
-                                            isStreaming = false
                                         }
                                         is LunaStreamEvent.Error -> {
                                             messages[idx] = messages[idx].copy(text = event.message)
