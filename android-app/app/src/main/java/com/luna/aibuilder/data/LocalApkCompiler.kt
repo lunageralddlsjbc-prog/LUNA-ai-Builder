@@ -36,6 +36,25 @@ class LocalApkCompiler(private val context: Context) {
         return code to output
     }
 
+    private fun sanitizeJavaForSdk(source: String): String {
+        var s = source
+            .replace(Regex("""(?m)^\s*import\s+androidx\..*?;\s*$"""), "")
+            .replace(Regex("""(?m)^\s*import\s+com\.google\.android\.material\..*?;\s*$"""), "")
+            .replace(Regex("""(?m)^\s*import\s+android\.support\..*?;\s*$"""), "")
+            .replace(Regex("""@(?:NonNull|Nullable|RequiresApi\([^)]*\))\s*"""), "")
+            .replace("extends AppCompatActivity", "extends android.app.Activity")
+            .replace("extends FragmentActivity", "extends android.app.Activity")
+            .replace("extends ComponentActivity", "extends android.app.Activity")
+            .replace("getSupportActionBar()", "getActionBar()")
+            .replace("ContextCompat.checkSelfPermission(", "checkSelfPermission(")
+            .replace("ActivityCompat.requestPermissions(", "requestPermissions(")
+
+        if (!s.contains("import android.app.Activity;") && s.contains("extends Activity")) {
+            s = s.replace("package com.luna.generated;", "package com.luna.generated;\nimport android.app.Activity;")
+        }
+        return s
+    }
+
     fun compileWorkspaceToApk(files: List<ProjectFile>, outApk: File): Result<File> = runCatching {
         ensureAndroidJar()
 
@@ -50,7 +69,12 @@ class LocalApkCompiler(private val context: Context) {
         files.forEach { f ->
             val dest = File(buildDir, f.path)
             dest.parentFile?.mkdirs()
-            dest.writeText(if (f.path.endsWith(".xml")) f.content.trim() else f.content)
+            val content = when {
+                f.path.endsWith(".xml") -> f.content.trim()
+                f.path.endsWith(".java") -> sanitizeJavaForSdk(f.content)
+                else -> f.content
+            }
+            dest.writeText(content)
         }
 
         val manifest = File(buildDir, "app/src/main/AndroidManifest.xml")
@@ -61,7 +85,6 @@ class LocalApkCompiler(private val context: Context) {
         val genJavaDir = File(buildDir, "gen_java").apply { mkdirs() }
         val baseResApk = File(buildDir, "base_res.apk")
 
-        // 1. Compile XML resources if present
         var hasCompiledRes = false
         if (resDir.exists() && resDir.walkTopDown().any { it.isFile }) {
             val (cCode, cOut) = runTool(
@@ -71,7 +94,6 @@ class LocalApkCompiler(private val context: Context) {
             hasCompiledRes = compiledResZip.exists()
         }
 
-        // 2. Link resources + AndroidManifest.xml + generate R.java
         val linkCmd = mutableListOf(
             aapt2.absolutePath, "link",
             "-I", androidJar.absolutePath,
@@ -87,7 +109,6 @@ class LocalApkCompiler(private val context: Context) {
         val (lCode, lOut) = runTool(linkCmd)
         if (lCode != 0) error("aapt2 link failed:\n$lOut")
 
-        // 3. Compile Java sources (.java -> .class) with ECJ
         val classesDir = File(buildDir, "classes").apply { mkdirs() }
         val javaSources = (
             File(buildDir, "app/src/main/java").walkTopDown().filter { it.isFile && it.extension == "java" } +
@@ -111,7 +132,6 @@ class LocalApkCompiler(private val context: Context) {
             error("Java compile error:\n$errSw\n$outSw")
         }
 
-        // 4. Convert .class -> classes.dex with dalvik-dx public Arguments fields
         val dexFile = File(buildDir, "classes.dex")
         val dxArgs = com.android.dx.command.dexer.Main.Arguments().apply {
             outName = dexFile.absolutePath
@@ -121,7 +141,6 @@ class LocalApkCompiler(private val context: Context) {
         val dxCode = com.android.dx.command.dexer.Main.run(dxArgs)
         if (dxCode != 0 || !dexFile.exists()) error("DEX compilation failed (code $dxCode)")
 
-        // 5. Merge baseResApk + classes.dex with STORED & 4-byte aligned resources.arsc
         val unsignedApk = File(buildDir, "unsigned.apk")
         ZipOutputStream(FileOutputStream(unsignedApk)).use { zos ->
             var offset = 0L
@@ -157,7 +176,6 @@ class LocalApkCompiler(private val context: Context) {
             zos.closeEntry()
         }
 
-        // 6. Sign APK with V1+V2+V3 using bundled debug keystore
         outApk.parentFile?.mkdirs()
         val ks = KeyStore.getInstance("PKCS12")
         context.assets.open("luna_debug.p12").use { ks.load(it, "android".toCharArray()) }

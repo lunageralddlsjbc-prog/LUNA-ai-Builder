@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
                 var offlineModelInstalled by remember { mutableStateOf(router.hasOfflineModel()) }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var banner by remember { mutableStateOf<String?>(null) }
+                var lastCompileError by remember { mutableStateOf<String?>(null) }
                 val conversationId = remember { UUID.randomUUID().toString() }
 
                 val filePicker = rememberLauncherForActivityResult(
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
                     files = latestFiles
                     apkBuilder.buildApkLocallyOnPhone(latestFiles)
                         .onSuccess {
+                            lastCompileError = null
                             hasBuiltApk = true
                             banner = "APK built successfully! Tap Install APK or Save."
                             if (replyIdx != null && replyIdx in messages.indices) {
@@ -120,6 +122,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         .onFailure { err ->
+                            lastCompileError = err.message
                             banner = "Compile error: ${err.message?.take(180)}"
                             if (replyIdx != null && replyIdx in messages.indices) {
                                 messages[replyIdx] = messages[replyIdx].copy(
@@ -148,6 +151,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onClearChat = {
                         store.clearMessages()
+                        lastCompileError = null
                         messages.clear()
                         messages.add(
                             ChatMessage(
@@ -210,6 +214,12 @@ class MainActivity : ComponentActivity() {
                         patchEngine.applyPromptMetadata(prompt)
                         files = patchEngine.listProjectFiles()
 
+                        val effectivePrompt = if (prompt.lowercase().contains("fix") && lastCompileError != null) {
+                            "Fix this Java compile error in MainActivity.java:\n${lastCompileError!!.take(700)}\n\nUser request: $prompt"
+                        } else {
+                            prompt
+                        }
+
                         messages.add(ChatMessage(UUID.randomUUID().toString(), true, prompt, modeNow))
                         val replyId = UUID.randomUUID().toString()
                         messages.add(ChatMessage(replyId, false, "Thinking...", modeNow))
@@ -219,7 +229,7 @@ class MainActivity : ComponentActivity() {
 
                         lifecycleScope.launch {
                             val acc = StringBuilder()
-                            router.streamChat(conversationId, prompt, files, messages, modeNow)
+                            router.streamChat(conversationId, effectivePrompt, files, messages, modeNow)
                                 .collect { event ->
                                     val idx = messages.indexOfFirst { it.id == replyId }
                                     if (idx == -1) return@collect

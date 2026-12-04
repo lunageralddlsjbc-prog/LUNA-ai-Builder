@@ -149,13 +149,10 @@ class LunaEngineRouter(private val context: Context) {
     }
 
     private fun isBuildOrCodeRequest(prompt: String): Boolean {
-        val q = prompt.lowercase()
-        val keywords = listOf(
-            "code", "file", "fix", "bug", "error", "edit", "modify", "create",
-            "build", "app", "project", "java", "main", "ui", "screen", "add",
-            "apk", "make", "camera", "calculator", "design", "button"
-        )
-        return keywords.any { q.contains(it) }
+        return Regex(
+            """\b(code|file|fix|bug|error|edit|modify|create|build|app|project|java|main|ui|screen|add|apk|make|camera|calculator|design|button)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(prompt)
     }
 
     private fun sanitizeUserBuildPrompt(prompt: String): String {
@@ -192,7 +189,14 @@ class LunaEngineRouter(private val context: Context) {
 
         val assistantPrefill = if (buildMode) {
             "<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.java\"\n" +
-            "package com.luna.generated;\n\n"
+            "package com.luna.generated;\n\n" +
+            "import android.app.Activity;\n" +
+            "import android.os.Bundle;\n" +
+            "import android.view.*;\n" +
+            "import android.widget.*;\n" +
+            "import android.graphics.*;\n" +
+            "import android.graphics.drawable.GradientDrawable;\n\n" +
+            "// Programmatic UI only (no R.layout, no androidx)\n"
         } else {
             ""
         }
@@ -200,10 +204,8 @@ class LunaEngineRouter(private val context: Context) {
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
             if (buildMode) {
-                append("Write complete, valid Java 8 Android code for MainActivity extending android.app.Activity. ")
-                append("Use ONLY standard Android SDK classes (android.app.Activity, android.os.Bundle, android.view.*, android.widget.*, android.graphics.*, android.graphics.drawable.GradientDrawable, android.hardware.camera2.*, android.content.pm.PackageManager). ")
-                append("Do NOT use AndroidX, Jetpack Compose, R.layout, or external libraries. ")
-                append("End the file cleanly with >>> on its own line.")
+                append("Complete the Java 8 class MainActivity extending Activity using only standard Android SDK Views and APIs. ")
+                append("Do NOT use R.layout, R.id, or androidx. End with >>> on its own line.")
             } else {
                 append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Be clear and concise.")
             }
@@ -223,7 +225,7 @@ class LunaEngineRouter(private val context: Context) {
 
             append("<|im_start|>user\n")
             if (buildMode && mainActivity != null && userMessage.lowercase().contains("fix")) {
-                append("Current MainActivity.java:\n").append(mainActivity.content.take(1100)).append("\n\n")
+                append("Current MainActivity.java:\n").append(mainActivity.content.take(1200)).append("\n\n")
             }
             append(cleanRequest).append("<|im_end|>\n")
             append("<|im_start|>assistant\n")
@@ -232,7 +234,7 @@ class LunaEngineRouter(private val context: Context) {
 
         val allBytes = ByteArrayOutputStream()
         if (assistantPrefill.isNotEmpty()) {
-            emit(LunaStreamEvent.Token("Generating your Android app code...\n"))
+            emit(LunaStreamEvent.Token("Generating app code...\n"))
         }
 
         var lastLen = 0
