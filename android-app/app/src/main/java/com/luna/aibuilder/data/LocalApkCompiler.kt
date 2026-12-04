@@ -2,7 +2,6 @@ package com.luna.aibuilder.data
 
 import android.content.Context
 import com.android.apksig.ApkSigner
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -48,7 +47,6 @@ class LocalApkCompiler(private val context: Context) {
             mkdirs()
         }
 
-        // Write workspace files to temp build dir
         files.forEach { f ->
             val dest = File(buildDir, f.path)
             dest.parentFile?.mkdirs()
@@ -113,10 +111,13 @@ class LocalApkCompiler(private val context: Context) {
             error("Java compile error:\n$errSw\n$outSw")
         }
 
-        // 4. Convert .class -> classes.dex with dalvik-dx
+        // 4. Convert .class -> classes.dex with dalvik-dx public Arguments fields
         val dexFile = File(buildDir, "classes.dex")
-        val dxArgs = com.android.dx.command.dexer.Main.Arguments()
-        dxArgs.parse(arrayOf("--output=${dexFile.absolutePath}", classesDir.absolutePath))
+        val dxArgs = com.android.dx.command.dexer.Main.Arguments().apply {
+            outName = dexFile.absolutePath
+            fileNames = arrayOf(classesDir.absolutePath)
+            minSdkVersion = 26
+        }
         val dxCode = com.android.dx.command.dexer.Main.run(dxArgs)
         if (dxCode != 0 || !dexFile.exists()) error("DEX compilation failed (code $dxCode)")
 
