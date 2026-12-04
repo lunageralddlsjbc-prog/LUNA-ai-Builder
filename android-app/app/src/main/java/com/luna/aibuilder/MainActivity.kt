@@ -18,6 +18,9 @@ import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
+    private lateinit var workspaceDir: File
+    private lateinit var backupManager: ProjectBackupManager
+    private lateinit var preBuildInspector: PreBuildInspector
     private lateinit var patchEngine: ProjectPatchEngine
     private lateinit var router: LunaEngineRouter
     private lateinit var store: ConversationStore
@@ -26,7 +29,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        patchEngine = ProjectPatchEngine(File(filesDir, "luna_workspace"))
+        workspaceDir = File(filesDir, "luna_workspace")
+        backupManager = ProjectBackupManager(workspaceDir, File(filesDir, "luna_backups"))
+        preBuildInspector = PreBuildInspector(workspaceDir)
+        patchEngine = ProjectPatchEngine(workspaceDir, backupManager)
         patchEngine.seedSampleProjectIfEmpty()
         router = LunaEngineRouter(applicationContext)
         store = ConversationStore(applicationContext)
@@ -37,7 +43,12 @@ class MainActivity : ComponentActivity() {
                 var preferOffline by remember {
                     mutableStateOf(store.loadPreferOffline(defaultValue = true))
                 }
+                var releaseBuildMode by remember { mutableStateOf(false) }
                 var files by remember { mutableStateOf(patchEngine.listProjectFiles()) }
+                var backups by remember { mutableStateOf(backupManager.listSnapshots()) }
+                val repairHistory = remember { mutableStateListOf<RepairRecord>() }
+                var lastBuiltApk by remember { mutableStateOf<BuiltApkInfo?>(null) }
+                var currentBuildStage by remember { mutableStateOf<String?>(null) }
                 var isStreaming by remember { mutableStateOf(false) }
                 var isBuildingApk by remember { mutableStateOf(false) }
                 var userStopped by remember { mutableStateOf(false) }
@@ -45,7 +56,6 @@ class MainActivity : ComponentActivity() {
                 var offlineModelInstalled by remember { mutableStateOf(router.hasOfflineModel()) }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var banner by remember { mutableStateOf<String?>(null) }
-                var lastCompileError by remember { mutableStateOf<String?>(null) }
                 val conversationId = remember { UUID.randomUUID().toString() }
 
                 val filePicker = rememberLauncherForActivityResult(
@@ -97,7 +107,7 @@ class MainActivity : ComponentActivity() {
                                 ChatMessage(
                                     id = "welcome",
                                     isUser = false,
-                                    text = "Welcome to Luna AI Builder. Describe any app—Luna writes the code, fixes any compile errors automatically, and prepares the APK for you to install.",
+                                    text = "Welcome to Luna AI Builder. Describe any app—Luna inspects resources, auto-repairs errors, verifies signatures, and builds installable APKs.",
                                     modeUsed = activeMode
                                 )
                             )
@@ -105,15 +115,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                suspend fun runAutonomousBuildLoop(
+                suspend fun runSmartBuildAndRepair(
                     initialPrompt: String?,
                     replyIdx: Int,
                     modeNow: LunaExecutionMode
                 ) {
                     var currentPrompt = initialPrompt
+                    val seenErrorSignatures = mutableSetOf<String>()
                     userStopped = false
 
-                    for (attempt in 0..3) {
+                    for (attempt in 0..5) {
                         if (userStopped) {
                             messages[replyIdx] = messages[replyIdx].copy(text = "(Stopped by user)")
                             store.saveMessages(messages)
@@ -132,7 +143,7 @@ class MainActivity : ComponentActivity() {
                                         is LunaStreamEvent.Token -> {
                                             if (event.text.startsWith("Generating app code")) {
                                                 val prefix = if (attempt == 0) "Creating app..."
-                                                else "Auto-fixing error (try $attempt/3)..."
+                                                else "Repairing error (try $attempt)..."
                                                 messages[replyIdx] = messages[replyIdx].copy(
                                                     text = "$prefix ${event.text.substringAfter("... ", "")}"
                                                 )
@@ -141,12 +152,8 @@ class MainActivity : ComponentActivity() {
                                                 messages[replyIdx] = messages[replyIdx].copy(text = acc.toString())
                                             }
                                         }
-                                        is LunaStreamEvent.Completed -> {
-                                            completedText = event.fullText
-                                        }
-                                        is LunaStreamEvent.Error -> {
-                                            streamError = event.message
-                                        }
+                                        is LunaStreamEvent.Completed -> completedText = event.fullText
+                                        is LunaStreamEvent.Error -> streamError = event.message
                                     }
                                 }
                             isStreaming = false
@@ -166,81 +173,140 @@ class MainActivity : ComponentActivity() {
                             val fullText = completedText ?: ""
                             val patches = patchEngine.parsePatches(fullText)
                             if (patches.isEmpty()) {
-                                // Normal chat response
                                 messages[replyIdx] = messages[replyIdx].copy(text = fullText)
                                 store.saveMessages(messages)
                                 return
                             }
 
-                            val applyRes = patchEngine.applyPatchesSafely(patches)
+                            val applyRes = patchEngine.applyPatchesSafely(
+                                patches,
+                                snapshotReason = if (attempt == 0) "Before Build" else "Repair #$attempt"
+                            )
                             if (applyRes.isFailure) {
                                 messages[replyIdx] = messages[replyIdx].copy(
-                                    text = "Patch error: ${applyRes.exceptionOrNull()?.message}",
+                                    text = "Patch rejected: ${applyRes.exceptionOrNull()?.message}",
                                     proposedPatches = patches
                                 )
                                 store.saveMessages(messages)
                                 return
                             }
                             files = patchEngine.listProjectFiles()
+                            backups = backupManager.listSnapshots()
                             messages[replyIdx] = messages[replyIdx].copy(
                                 proposedPatches = patches,
                                 patchesApplied = true
                             )
                         }
 
-                        // Compile APK now
-                        isBuildingApk = true
-                        banner = if (attempt == 0) "Compiling APK on your phone..."
-                        else "Re-compiling APK after auto-fix #$attempt..."
-                        messages[replyIdx] = messages[replyIdx].copy(
-                            text = if (attempt == 0) "Code ready! Compiling APK..."
-                            else "Applied auto-fix #$attempt! Re-compiling APK..."
+                        // Pre-build inspection (creates missing drawables like flash_icon, validates XML/braces)
+                        currentBuildStage = "Pre-build Inspection: checking resources & syntax..."
+                        val preReport = preBuildInspector.inspectAndAutoPrepare()
+                        files = patchEngine.listProjectFiles()
+
+                        if (preReport.autoFixedItems.isNotEmpty()) {
+                            banner = preReport.autoFixedItems.joinToString(" • ")
+                        }
+
+                        var rawBuildError: String? = null
+                        if (!preReport.passed) {
+                            rawBuildError = "Pre-build check found issues:\n" + preReport.blockingIssues.joinToString("\n")
+                        } else {
+                            isBuildingApk = true
+                            messages[replyIdx] = messages[replyIdx].copy(
+                                text = if (attempt == 0) "Pre-build passed! Compiling APK..."
+                                else "Repair #$attempt applied! Re-compiling APK..."
+                            )
+                            store.saveMessages(messages)
+
+                            val buildRes = apkBuilder.buildApkLocallyOnPhone(
+                                files = files,
+                                releaseMode = releaseBuildMode,
+                                onStage = { st ->
+                                    runOnUiThread {
+                                        currentBuildStage = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
+                                    }
+                                }
+                            )
+                            isBuildingApk = false
+                            currentBuildStage = null
+
+                            if (buildRes.isSuccess) {
+                                val info = buildRes.getOrThrow()
+                                lastBuiltApk = info
+                                hasBuiltApk = true
+                                if (attempt > 0) {
+                                    repairHistory.add(
+                                        RepairRecord(
+                                            attempt = attempt,
+                                            errorSummary = "Resolved compile issue",
+                                            filesModified = listOf("MainActivity.java"),
+                                            succeeded = true
+                                        )
+                                    )
+                                }
+                                banner = "${info.buildModeLabel} ready (${info.sizeBytes / 1024} KB) in ${info.totalDurationMs / 1000.0}s!"
+                                messages[replyIdx] = messages[replyIdx].copy(
+                                    text = "Build succeeded (${info.buildModeLabel}, ${info.sizeBytes / 1024} KB, signature verified in ${info.totalDurationMs / 1000.0}s).\nTap Install APK or Save above.",
+                                    technicalLog = info.stageTimings.joinToString("\n") {
+                                        "${it.stageName}: ${it.detail} (${it.elapsedMs}ms)"
+                                    }
+                                )
+                                store.saveMessages(messages)
+                                return
+                            }
+                            rawBuildError = buildRes.exceptionOrNull()?.message ?: "Unknown compile error"
+                        }
+
+                        // Circular error detection
+                        val errorSig = rawBuildError.lines().firstOrNull {
+                            it.contains("ERROR") || it.contains("error:") || it.contains("Pre-build")
+                        } ?: rawBuildError.take(120)
+
+                        val readable = apkBuilder.localCompiler.formatReadableError(rawBuildError)
+                        repairHistory.add(
+                            RepairRecord(
+                                attempt = attempt + 1,
+                                errorSummary = readable,
+                                filesModified = listOf("MainActivity.java"),
+                                succeeded = false
+                            )
                         )
-                        store.saveMessages(messages)
 
-                        val buildRes = apkBuilder.buildApkLocallyOnPhone(files)
-                        isBuildingApk = false
+                        if (seenErrorSignatures.contains(errorSig) || attempt == 5) {
+                            banner = if (seenErrorSignatures.contains(errorSig))
+                                "Stopped circular repair loop (same error repeated)."
+                            else "Reached safety limit after 5 repair attempts."
 
-                        if (buildRes.isSuccess) {
-                            lastCompileError = null
-                            hasBuiltApk = true
-                            banner = "APK built successfully! Tap Install APK or Save."
                             messages[replyIdx] = messages[replyIdx].copy(
-                                text = "Done! Your app APK is built and ready. Tap Install APK or Save at the top."
+                                text = "Could not complete build automatically:\n$readable",
+                                technicalLog = rawBuildError
                             )
                             store.saveMessages(messages)
                             return
                         }
+                        seenErrorSignatures.add(errorSig)
 
-                        val errMsg = buildRes.exceptionOrNull()?.message ?: "Compile error"
-                        lastCompileError = errMsg
-
-                        if (attempt == 3) {
-                            banner = "Stopped after 3 automatic repair attempts."
-                            messages[replyIdx] = messages[replyIdx].copy(
-                                text = "Could not compile cleanly after 3 automatic fixes:\n${errMsg.take(450)}"
-                            )
-                            store.saveMessages(messages)
-                            return
-                        }
-
-                        // Feed exact error back into Luna automatically for next loop
-                        banner = "Auto-fixing compile error (${attempt + 1}/3)..."
+                        banner = "Auto-repairing (${attempt + 1}/5)..."
                         messages[replyIdx] = messages[replyIdx].copy(
-                            text = "Found a compile error—Luna is fixing it automatically (${attempt + 1}/3)..."
+                            text = "Detected issue: $readable\nRepairing automatically..."
                         )
                         currentPrompt =
-                            "Fix this Java compile error in MainActivity.java. " +
-                            "Use ONLY programmatic Views (FrameLayout, LinearLayout, TextView, Button, TextureView). " +
-                            "NEVER use R.layout, R.id, androidx, or >>> tokens:\n${errMsg.take(650)}"
+                            "Fix this exact issue in MainActivity.java while preserving all existing features. " +
+                            "Use ONLY programmatic Android Views (FrameLayout, LinearLayout, TextView, Button, ImageView). " +
+                            "NEVER use R.layout, R.id, or androidx:\n${rawBuildError.take(750)}"
                     }
                 }
 
                 LunaBuilderScreen(
                     messages = messages,
                     projectFiles = files,
+                    backups = backups,
+                    repairHistory = repairHistory,
+                    lastBuiltApk = lastBuiltApk,
+                    currentBuildStage = currentBuildStage,
                     activeMode = activeMode,
                     preferOffline = preferOffline,
+                    releaseBuildMode = releaseBuildMode,
                     isStreaming = isStreaming,
                     isBuildingApk = isBuildingApk,
                     hasBuiltApk = hasBuiltApk,
@@ -250,16 +316,18 @@ class MainActivity : ComponentActivity() {
                     onToggleOffline = { next ->
                         preferOffline = next
                         store.savePreferOffline(next)
+                        banner = if (next) "Switched to LUNA OFFLINE (project & chats preserved)."
+                        else "Switched to LUNA ONLINE (project & chats preserved)."
                     },
+                    onToggleReleaseBuild = { releaseBuildMode = it },
                     onClearChat = {
                         store.clearMessages()
-                        lastCompileError = null
                         messages.clear()
                         messages.add(
                             ChatMessage(
                                 id = UUID.randomUUID().toString(),
                                 isUser = false,
-                                text = "Chat cleared. Ready for your next app!",
+                                text = "Chat cleared. Your project files and backups remain safely preserved.",
                                 modeUsed = router.resolveMode(preferOffline)
                             )
                         )
@@ -272,13 +340,30 @@ class MainActivity : ComponentActivity() {
                     onNavigateBackToBackground = {
                         moveTaskToBack(true)
                     },
+                    onSaveEditedFile = { path, content ->
+                        patchEngine.updateSingleFileFromEditor(path, content)
+                            .onSuccess {
+                                files = patchEngine.listProjectFiles()
+                                backups = backupManager.listSnapshots()
+                                banner = it
+                            }
+                            .onFailure { banner = it.message }
+                    },
+                    onRestoreBackup = { snapId ->
+                        backupManager.restoreSnapshot(snapId)
+                            .onSuccess {
+                                files = patchEngine.listProjectFiles()
+                                banner = it
+                            }
+                            .onFailure { banner = it.message }
+                    },
                     onBuildApk = {
                         val modeNow = router.resolveMode(preferOffline)
                         val replyId = UUID.randomUUID().toString()
-                        messages.add(ChatMessage(replyId, false, "Compiling APK...", modeNow))
+                        messages.add(ChatMessage(replyId, false, "Inspecting & building APK...", modeNow))
                         val idx = messages.lastIndex
                         lifecycleScope.launch {
-                            runAutonomousBuildLoop(initialPrompt = null, replyIdx = idx, modeNow = modeNow)
+                            runSmartBuildAndRepair(initialPrompt = null, replyIdx = idx, modeNow = modeNow)
                         }
                     },
                     onInstallApk = {
@@ -329,7 +414,7 @@ class MainActivity : ComponentActivity() {
 
                         val idx = messages.indexOfFirst { it.id == replyId }
                         lifecycleScope.launch {
-                            runAutonomousBuildLoop(initialPrompt = prompt, replyIdx = idx, modeNow = modeNow)
+                            runSmartBuildAndRepair(initialPrompt = prompt, replyIdx = idx, modeNow = modeNow)
                         }
                     },
                     onApplyPatches = { msgId, patches ->
@@ -337,6 +422,7 @@ class MainActivity : ComponentActivity() {
                         res.onSuccess { msg ->
                             banner = msg
                             files = patchEngine.listProjectFiles()
+                            backups = backupManager.listSnapshots()
                             val idx = messages.indexOfFirst { it.id == msgId }
                             if (idx != -1) {
                                 messages[idx] = messages[idx].copy(patchesApplied = true)

@@ -73,12 +73,7 @@ class LunaEngineRouter(private val context: Context) {
     fun isCloudConfigured(): Boolean = !BuildConfig.LUNA_CLOUD_BASE_URL.contains("example.com")
 
     fun resolveMode(preferOffline: Boolean): LunaExecutionMode {
-        return when {
-            preferOffline -> LunaExecutionMode.OFFLINE
-            isNetworkOnline() && isCloudConfigured() -> LunaExecutionMode.CLOUD
-            isNetworkOnline() && !hasOfflineModel() -> LunaExecutionMode.CLOUD
-            else -> LunaExecutionMode.OFFLINE
-        }
+        return if (preferOffline) LunaExecutionMode.OFFLINE else LunaExecutionMode.CLOUD
     }
 
     fun cancelCurrentGeneration() {
@@ -150,7 +145,7 @@ class LunaEngineRouter(private val context: Context) {
 
     private fun isBuildOrCodeRequest(prompt: String): Boolean {
         return Regex(
-            """\b(code|file|fix|bug|error|edit|modify|create|build|app|project|java|main|ui|screen|add|apk|make|camera|calculator|design|button)\b""",
+            """\b(code|file|fix|bug|error|edit|modify|create|build|app|project|java|main|ui|screen|add|apk|make|camera|calculator|design|button|improve)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(prompt)
     }
@@ -159,8 +154,14 @@ class LunaEngineRouter(private val context: Context) {
         return prompt
             .replace(Regex("(?i)do\\s+not\\s+show\\s+code\\.?"), "")
             .replace(Regex("(?i)don't\\s+show\\s+code\\.?"), "")
-            .replace(Regex("(?i)just\\s+build\\s+the\\s+apk\\.?"), "Implement this Android app completely in MainActivity.java.")
+            .replace(Regex("(?i)just\\s+build\\s+the\\s+apk\\.?"), "Implement this Android app cleanly in MainActivity.java.")
             .trim()
+    }
+
+    private fun formatNumberedLinesSafe(content: String, maxLines: Int = 75): String {
+        val lines = content.lines()
+        val shown = lines.take(maxLines).mapIndexed { i, l -> "${i + 1}: $l" }.joinToString("\n")
+        return if (lines.size > maxLines) "$shown\n... (${lines.size - maxLines} more lines)" else shown
     }
 
     private fun runOfflineEngine(
@@ -196,7 +197,12 @@ class LunaEngineRouter(private val context: Context) {
             "import android.widget.*;\n" +
             "import android.graphics.*;\n" +
             "import android.graphics.drawable.GradientDrawable;\n\n" +
-            "public class MainActivity extends Activity {\n    @Override\n    protected void onCreate(Bundle savedInstanceState) {\n        super.onCreate(savedInstanceState);\n        FrameLayout root = new FrameLayout(this);\n        root.setBackgroundColor(Color.BLACK);\n"
+            "public class MainActivity extends Activity {\n" +
+            "    @Override\n" +
+            "    protected void onCreate(Bundle savedInstanceState) {\n" +
+            "        super.onCreate(savedInstanceState);\n" +
+            "        FrameLayout root = new FrameLayout(this);\n" +
+            "        root.setBackgroundColor(Color.BLACK);\n"
         } else {
             ""
         }
@@ -204,8 +210,8 @@ class LunaEngineRouter(private val context: Context) {
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
             if (buildMode) {
-                append("Complete the Java 8 class MainActivity extending Activity using only standard Android SDK Views and APIs. ")
-                append("Do NOT use R.layout, R.id, or androidx. End with >>> on its own line.")
+                append("Complete MainActivity extending android.app.Activity using ONLY standard Android SDK Views created in Java. ")
+                append("NEVER reference R.layout, R.id, or androidx. End cleanly with >>> on its own line.")
             } else {
                 append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Be clear and concise.")
             }
@@ -219,13 +225,17 @@ class LunaEngineRouter(private val context: Context) {
                     .forEach { msg ->
                         val role = if (msg.isUser) "user" else "assistant"
                         append("<|im_start|>").append(role).append("\n")
-                        append(msg.text.take(250)).append("<|im_end|>\n")
+                        append(msg.text.lines().take(8).joinToString("\n")).append("<|im_end|>\n")
                     }
             }
 
             append("<|im_start|>user\n")
-            if (buildMode && mainActivity != null && userMessage.lowercase().contains("fix")) {
-                append("Current MainActivity.java:\n").append(mainActivity.content.take(1200)).append("\n\n")
+            if (buildMode && mainActivity != null &&
+                (userMessage.lowercase().contains("fix") || userMessage.lowercase().contains("improve") || userMessage.lowercase().contains("add"))
+            ) {
+                append("Current MainActivity.java (complete lines):\n")
+                append(formatNumberedLinesSafe(mainActivity.content, 75))
+                append("\n\n")
             }
             append(cleanRequest).append("<|im_end|>\n")
             append("<|im_start|>assistant\n")
@@ -290,10 +300,19 @@ class LunaEngineRouter(private val context: Context) {
         projectFiles: List<ProjectFile>,
         history: List<ChatMessage>
     ): Flow<LunaStreamEvent> = callbackFlow {
+        if (!isNetworkOnline()) {
+            trySend(
+                LunaStreamEvent.Error(
+                    "No internet connection for LUNA ONLINE. Tap the top badge to switch to LUNA OFFLINE without losing your project."
+                )
+            )
+            close()
+            return@callbackFlow
+        }
         if (!isCloudConfigured()) {
             trySend(
                 LunaStreamEvent.Error(
-                    "Luna Cloud backend URL is not deployed yet. Tap the chip at the top to switch to LUNA OFFLINE."
+                    "Luna Online backend is not deployed at a public HTTPS URL yet (still example.com). Switch to LUNA OFFLINE to build locally on your phone—your project and chats stay intact."
                 )
             )
             close()
@@ -353,8 +372,8 @@ class LunaEngineRouter(private val context: Context) {
             }
 
             override fun onFailure(es: EventSource, t: Throwable?, response: Response?) {
-                val msg = t?.localizedMessage ?: "Luna Cloud unavailable (HTTP ${response?.code})"
-                trySend(LunaStreamEvent.Error("$msg — Tap chip to switch to LUNA OFFLINE."))
+                val msg = t?.localizedMessage ?: "Luna Online unreachable (HTTP ${response?.code})"
+                trySend(LunaStreamEvent.Error("$msg — Tap badge to switch to LUNA OFFLINE without losing your project."))
                 close()
             }
         }

@@ -2,11 +2,13 @@ package com.luna.aibuilder.data
 
 import android.content.Context
 import com.android.apksig.ApkSigner
+import com.android.apksig.ApkVerifier
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.zip.CRC32
@@ -18,6 +20,7 @@ class LocalApkCompiler(private val context: Context) {
 
     private val toolchainDir = File(context.filesDir, "toolchain")
     private val androidJar = File(toolchainDir, "android.jar")
+    private val resCacheDir = File(context.cacheDir, "luna_res_cache")
 
     private fun ensureAndroidJar() {
         toolchainDir.mkdirs()
@@ -83,9 +86,50 @@ class LocalApkCompiler(private val context: Context) {
         return s
     }
 
-    fun compileWorkspaceToApk(files: List<ProjectFile>, outApk: File): Result<File> = runCatching {
-        ensureAndroidJar()
+    private fun sha256OfResources(files: List<ProjectFile>): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        files.filter { it.path.endsWith(".xml") || it.path.contains("/res/") }
+            .sortedBy { it.path }
+            .forEach {
+                md.update(it.path.toByteArray())
+                md.update(it.content.trim().toByteArray())
+            }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
 
+    fun formatReadableError(raw: String): String {
+        val lines = raw.lines()
+        val firstErr = lines.firstOrNull { it.contains("ERROR in") || it.contains("error:") }
+        val hint = when {
+            raw.contains("cannot be resolved or is not a field") ->
+                "A missing resource or field name was referenced."
+            raw.contains("Syntax error") ->
+                "There is an incomplete statement or syntax typo in Java."
+            raw.contains("cannot be resolved to a type") ->
+                "An unknown class or missing Android SDK import was used."
+            raw.contains("aapt2") ->
+                "Android resource or AndroidManifest.xml packaging failed."
+            else -> "Java compilation or APK packaging encountered an issue."
+        }
+        return if (firstErr != null) "$hint\n(${firstErr.trim()})" else hint
+    }
+
+    fun compileWorkspaceToApk(
+        files: List<ProjectFile>,
+        outApk: File,
+        releaseMode: Boolean = false,
+        onStage: (BuildStageStatus) -> Unit = {}
+    ): Result<BuiltApkInfo> = runCatching {
+        val totalStart = System.currentTimeMillis()
+        val stages = mutableListOf<BuildStageStatus>()
+        fun recordStage(name: String, detail: String, startMs: Long) {
+            val st = BuildStageStatus(name, detail, System.currentTimeMillis() - startMs)
+            stages.add(st)
+            onStage(st)
+        }
+
+        var t0 = System.currentTimeMillis()
+        ensureAndroidJar()
         val aapt2 = File(context.applicationInfo.nativeLibraryDir, "libaapt2.so")
         if (!aapt2.exists()) error("aapt2 binary missing in nativeLibraryDir.")
 
@@ -107,42 +151,67 @@ class LocalApkCompiler(private val context: Context) {
 
         val manifest = File(buildDir, "app/src/main/AndroidManifest.xml")
         if (!manifest.exists()) error("Missing app/src/main/AndroidManifest.xml")
+        val pkgName = Regex("""package="([^"]+)"""").find(manifest.readText())?.groupValues?.get(1) ?: "com.luna.generated"
+        recordStage("Preparation", "Toolchain & workspace staged", t0)
 
-        val resDir = File(buildDir, "app/src/main/res")
-        val compiledResZip = File(buildDir, "compiled_res.zip")
+        // Stage 2: Resource processing with incremental SHA-256 cache
+        t0 = System.currentTimeMillis()
+        val resHash = sha256OfResources(files)
+        val cachedHashFile = File(resCacheDir, "res.sha256")
+        val cachedBaseApk = File(resCacheDir, "base_res.apk")
+        val cachedGenJava = File(resCacheDir, "gen_java")
+
         val genJavaDir = File(buildDir, "gen_java").apply { mkdirs() }
         val baseResApk = File(buildDir, "base_res.apk")
 
-        var hasCompiledRes = false
-        if (resDir.exists() && resDir.walkTopDown().any { it.isFile }) {
-            val (cCode, cOut) = runTool(
-                listOf(aapt2.absolutePath, "compile", "--dir", resDir.absolutePath, "-o", compiledResZip.absolutePath)
+        if (cachedHashFile.exists() && cachedHashFile.readText() == resHash &&
+            cachedBaseApk.exists() && cachedGenJava.exists()
+        ) {
+            cachedBaseApk.copyTo(baseResApk, overwrite = true)
+            cachedGenJava.copyRecursively(genJavaDir, overwrite = true)
+            recordStage("Resources", "Cached resources reused (0ms compile)", t0)
+        } else {
+            val resDir = File(buildDir, "app/src/main/res")
+            val compiledResZip = File(buildDir, "compiled_res.zip")
+            var hasCompiledRes = false
+            if (resDir.exists() && resDir.walkTopDown().any { it.isFile }) {
+                val (cCode, cOut) = runTool(
+                    listOf(aapt2.absolutePath, "compile", "--dir", resDir.absolutePath, "-o", compiledResZip.absolutePath)
+                )
+                if (cCode != 0) error("aapt2 compile failed:\n$cOut")
+                hasCompiledRes = compiledResZip.exists()
+            }
+
+            val linkCmd = mutableListOf(
+                aapt2.absolutePath, "link",
+                "-I", androidJar.absolutePath,
+                "--manifest", manifest.absolutePath,
+                "--java", genJavaDir.absolutePath,
+                "-o", baseResApk.absolutePath,
+                "--auto-add-overlay"
             )
-            if (cCode != 0) error("aapt2 compile failed:\n$cOut")
-            hasCompiledRes = compiledResZip.exists()
+            if (hasCompiledRes) {
+                linkCmd.add("-R")
+                linkCmd.add(compiledResZip.absolutePath)
+            }
+            val (lCode, lOut) = runTool(linkCmd)
+            if (lCode != 0) error("aapt2 link failed:\n$lOut")
+
+            resCacheDir.deleteRecursively()
+            resCacheDir.mkdirs()
+            baseResApk.copyTo(cachedBaseApk, overwrite = true)
+            genJavaDir.copyRecursively(cachedGenJava, overwrite = true)
+            cachedHashFile.writeText(resHash)
+            recordStage("Resources", "aapt2 compiled & linked", t0)
         }
 
-        val linkCmd = mutableListOf(
-            aapt2.absolutePath, "link",
-            "-I", androidJar.absolutePath,
-            "--manifest", manifest.absolutePath,
-            "--java", genJavaDir.absolutePath,
-            "-o", baseResApk.absolutePath,
-            "--auto-add-overlay"
-        )
-        if (hasCompiledRes) {
-            linkCmd.add("-R")
-            linkCmd.add(compiledResZip.absolutePath)
-        }
-        val (lCode, lOut) = runTool(linkCmd)
-        if (lCode != 0) error("aapt2 link failed:\n$lOut")
-
+        // Stage 3: Java Compilation (ECJ)
+        t0 = System.currentTimeMillis()
         val classesDir = File(buildDir, "classes").apply { mkdirs() }
         val javaSources = (
             File(buildDir, "app/src/main/java").walkTopDown().filter { it.isFile && it.extension == "java" } +
             genJavaDir.walkTopDown().filter { it.isFile && it.extension == "java" }
         ).map { it.absolutePath }.toList()
-
         if (javaSources.isEmpty()) error("No .java source files found in workspace.")
 
         val outSw = StringWriter()
@@ -159,7 +228,10 @@ class LocalApkCompiler(private val context: Context) {
         if (!ecj.compile(ecjArgs)) {
             error("Java compile error:\n$errSw\n$outSw")
         }
+        recordStage("Java Compile", "Compiled ${javaSources.size} source file(s)", t0)
 
+        // Stage 4: DEX conversion
+        t0 = System.currentTimeMillis()
         val dexFile = File(buildDir, "classes.dex")
         val dxArgs = com.android.dx.command.dexer.Main.Arguments().apply {
             outName = dexFile.absolutePath
@@ -168,7 +240,10 @@ class LocalApkCompiler(private val context: Context) {
         }
         val dxCode = com.android.dx.command.dexer.Main.run(dxArgs)
         if (dxCode != 0 || !dexFile.exists()) error("DEX compilation failed (code $dxCode)")
+        recordStage("DEX Packaging", "Generated classes.dex", t0)
 
+        // Stage 5: APK Zip Packaging + Signing
+        t0 = System.currentTimeMillis()
         val unsignedApk = File(buildDir, "unsigned.apk")
         ZipOutputStream(FileOutputStream(unsignedApk)).use { zos ->
             var offset = 0L
@@ -211,15 +286,35 @@ class LocalApkCompiler(private val context: Context) {
         val cert = ks.getCertificate("luna") as X509Certificate
 
         val signerConfig = ApkSigner.SignerConfig.Builder("luna", privateKey, listOf(cert)).build()
-        val signer = ApkSigner.Builder(listOf(signerConfig))
+        ApkSigner.Builder(listOf(signerConfig))
             .setInputApk(unsignedApk)
             .setOutputApk(outApk)
-            .setV1SigningEnabled(true)
+            .setV1SigningEnabled(!releaseMode)
             .setV2SigningEnabled(true)
             .setV3SigningEnabled(true)
             .build()
-        signer.sign()
+            .sign()
+        recordStage("APK Packaging", if (releaseMode) "Release-signed (V2+V3)" else "Debug-signed (V1+V2+V3)", t0)
 
-        outApk
+        // Stage 6: Integrity Verification
+        t0 = System.currentTimeMillis()
+        if (!outApk.exists() || outApk.length() < 4096L) {
+            error("Output APK verification failed: file missing or empty.")
+        }
+        val verifyRes = ApkVerifier.Builder(outApk).build().verify()
+        if (!verifyRes.isVerified) {
+            error("APK signature verification failed.")
+        }
+        recordStage("Verification", "Signature & archive verified", t0)
+
+        BuiltApkInfo(
+            filePath = outApk.absolutePath,
+            sizeBytes = outApk.length(),
+            packageName = pkgName,
+            signatureVerified = verifyRes.isVerified,
+            buildModeLabel = if (releaseMode) "Release APK" else "Debug APK",
+            totalDurationMs = System.currentTimeMillis() - totalStart,
+            stageTimings = stages
+        )
     }
 }

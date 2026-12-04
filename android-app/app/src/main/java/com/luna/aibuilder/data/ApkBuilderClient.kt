@@ -12,24 +12,29 @@ import java.io.File
 
 class ApkBuilderClient(private val context: Context) {
 
-    private val localCompiler = LocalApkCompiler(context)
+    val localCompiler = LocalApkCompiler(context)
 
     val builtApkFile: File
         get() = File(context.filesDir, "built_apks/luna-generated-app.apk")
 
-    fun hasBuiltApk(): Boolean = builtApkFile.exists() && builtApkFile.length() > 10_000L
+    fun hasBuiltApk(): Boolean = builtApkFile.exists() && builtApkFile.length() > 4096L
 
-    suspend fun buildApkLocallyOnPhone(files: List<ProjectFile>): Result<File> =
-        withContext(Dispatchers.IO) {
-            localCompiler.compileWorkspaceToApk(files, builtApkFile)
-        }
+    fun currentApkSizeKb(): Long = if (hasBuiltApk()) builtApkFile.length() / 1024L else 0L
+
+    suspend fun buildApkLocallyOnPhone(
+        files: List<ProjectFile>,
+        releaseMode: Boolean = false,
+        onStage: (BuildStageStatus) -> Unit = {}
+    ): Result<BuiltApkInfo> = withContext(Dispatchers.IO) {
+        localCompiler.compileWorkspaceToApk(files, builtApkFile, releaseMode, onStage)
+    }
 
     fun saveApkToUri(destUri: Uri): Result<String> = runCatching {
         if (!hasBuiltApk()) error("No compiled APK available yet.")
         context.contentResolver.openOutputStream(destUri)?.use { out ->
             builtApkFile.inputStream().use { input -> input.copyTo(out) }
         } ?: error("Cannot write APK file.")
-        "Saved APK to your device!"
+        "Saved APK (${currentApkSizeKb()} KB) to your device!"
     }
 
     fun launchSystemApkInstaller(): Result<Unit> = runCatching {

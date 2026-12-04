@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
@@ -15,6 +17,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -35,8 +38,13 @@ import com.luna.aibuilder.data.*
 fun LunaBuilderScreen(
     messages: List<ChatMessage>,
     projectFiles: List<ProjectFile>,
+    backups: List<BackupSnapshot>,
+    repairHistory: List<RepairRecord>,
+    lastBuiltApk: BuiltApkInfo?,
+    currentBuildStage: String?,
     activeMode: LunaExecutionMode,
     preferOffline: Boolean,
+    releaseBuildMode: Boolean,
     isStreaming: Boolean,
     isBuildingApk: Boolean,
     hasBuiltApk: Boolean,
@@ -44,10 +52,13 @@ fun LunaBuilderScreen(
     downloadProgress: Int?,
     statusBanner: String?,
     onToggleOffline: (Boolean) -> Unit,
+    onToggleReleaseBuild: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onClearChat: () -> Unit,
     onApplyPatches: (String, List<CodePatch>) -> Unit,
+    onSaveEditedFile: (String, String) -> Unit,
+    onRestoreBackup: (String) -> Unit,
     onBuildApk: () -> Unit,
     onInstallApk: () -> Unit,
     onDownloadApk: () -> Unit,
@@ -59,7 +70,9 @@ fun LunaBuilderScreen(
     var input by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAboutDialog by remember { mutableStateOf(false) }
-    var openedFile by remember { mutableStateOf<ProjectFile?>(null) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var editingFile by remember { mutableStateOf<ProjectFile?>(null) }
+    var editorText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
@@ -70,7 +83,8 @@ fun LunaBuilderScreen(
 
     BackHandler {
         when {
-            openedFile != null -> openedFile = null
+            editingFile != null -> editingFile = null
+            showBackupDialog -> showBackupDialog = false
             showAboutDialog -> showAboutDialog = false
             selectedTab == 1 -> selectedTab = 0
             else -> onNavigateBackToBackground()
@@ -99,14 +113,17 @@ fun LunaBuilderScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showBackupDialog = true }) {
+                        Icon(Icons.Default.History, contentDescription = "Backups & Repairs")
+                    }
                     IconButton(onClick = onClearChat) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Clear Chat")
                     }
                     IconButton(onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }) {
-                        Icon(Icons.Default.Code, contentDescription = "Project Files")
+                        Icon(Icons.Default.Code, contentDescription = "Code Editor & Files")
                     }
                     IconButton(onClick = { showAboutDialog = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "Luna Engine & Offline Setup")
+                        Icon(Icons.Default.Info, contentDescription = "Engine & Build Settings")
                     }
                 }
             )
@@ -117,7 +134,6 @@ fun LunaBuilderScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Quick Build / Install / Download APK Action Bar
             Surface(tonalElevation = 2.dp) {
                 Row(
                     modifier = Modifier
@@ -133,7 +149,11 @@ fun LunaBuilderScreen(
                     ) {
                         Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (isBuildingApk) "Building..." else "Build APK", fontSize = 12.sp)
+                        Text(
+                            if (isBuildingApk) "Building..."
+                            else if (releaseBuildMode) "Build Release" else "Build APK",
+                            fontSize = 12.sp
+                        )
                     }
 
                     if (hasBuiltApk) {
@@ -168,6 +188,14 @@ fun LunaBuilderScreen(
 
             if (isBuildingApk) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (currentBuildStage != null) {
+                    Text(
+                        text = currentBuildStage,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             if (statusBanner != null) {
@@ -178,6 +206,21 @@ fun LunaBuilderScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         fontSize = 12.sp
+                    )
+                }
+            }
+
+            if (lastBuiltApk != null && !isBuildingApk) {
+                Surface(tonalElevation = 1.dp) {
+                    Text(
+                        text = "${lastBuiltApk.buildModeLabel} • ${lastBuiltApk.sizeBytes / 1024} KB • " +
+                               "Verified: ${lastBuiltApk.signatureVerified} • ${lastBuiltApk.totalDurationMs / 1000.0}s\n" +
+                               "Output: ${lastBuiltApk.filePath}",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        fontSize = 10.sp,
+                        color = Color(0xFFB7A6FF)
                     )
                 }
             }
@@ -253,16 +296,28 @@ fun LunaBuilderScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        Text(
-                            "Workspace (${projectFiles.size} files)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Code Editor (${projectFiles.size} files)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            TextButton(onClick = onExportProjectZip) {
+                                Text("Export ZIP")
+                            }
+                        }
                     }
                     items(projectFiles, key = { it.path }) { file ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { openedFile = file }
+                                .clickable {
+                                    editingFile = file
+                                    editorText = file.content
+                                }
                         ) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(file.path, fontWeight = FontWeight.SemiBold)
@@ -280,19 +335,81 @@ fun LunaBuilderScreen(
         }
     }
 
-    if (openedFile != null) {
+    if (editingFile != null) {
         AlertDialog(
-            onDismissRequest = { openedFile = null },
-            title = { Text(openedFile!!.path) },
+            onDismissRequest = { editingFile = null },
+            title = { Text("Edit: ${editingFile!!.path}", fontSize = 14.sp) },
             text = {
-                Text(
-                    openedFile!!.content,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp
+                OutlinedTextField(
+                    value = editorText,
+                    onValueChange = { editorText = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 380.dp),
+                    textStyle = LocalTextStyle.current.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
                 )
             },
             confirmButton = {
-                TextButton(onClick = { openedFile = null }) { Text("Close") }
+                Button(onClick = {
+                    val path = editingFile!!.path
+                    editingFile = null
+                    onSaveEditedFile(path, editorText)
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingFile = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBackupDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = false },
+            title = { Text("Backups & Repair History") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Recent Repairs (${repairHistory.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (repairHistory.isEmpty()) {
+                        Text("No repair attempts recorded in this session.", fontSize = 12.sp, color = Color.Gray)
+                    } else {
+                        repairHistory.takeLast(5).forEach { rec ->
+                            Text(
+                                "• Try #${rec.attempt}: ${rec.errorSummary.take(80)} " +
+                                "[${if (rec.succeeded) "Fixed" else "Failed"}]",
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Automatic Backups (${backups.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (backups.isEmpty()) {
+                        Text("Backups are created automatically before edits.", fontSize = 12.sp, color = Color.Gray)
+                    } else {
+                        backups.forEach { snap ->
+                            OutlinedButton(
+                                onClick = {
+                                    showBackupDialog = false
+                                    onRestoreBackup(snap.id)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Restore: ${snap.label} (${snap.fileCount} files)", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackupDialog = false }) { Text("Close") }
             }
         )
     }
@@ -300,17 +417,29 @@ fun LunaBuilderScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("Luna AI Engine & Offline Setup") },
+            title = { Text("Luna AI Engine & Build Settings") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "• First-party integrated intelligence (no external AI accounts or user API keys).\n" +
-                        "• Offline Mode runs Apache-2.0 Qwen2.5-Coder 1.5B (Q4_K_M) directly on your phone.\n" +
-                        "• Tap Build APK to compile via your Luna backend, or Export ZIP to compile on GitHub Actions."
+                        "• First-party integrated intelligence (no external AI accounts or API keys).\n" +
+                        "• LUNA OFFLINE runs Apache-2.0 Qwen2.5-Coder 1.5B + on-phone compiler.\n" +
+                        "• LUNA ONLINE connects to your owner-hosted Luna backend when deployed.",
+                        fontSize = 12.sp
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Release APK Signing (V2+V3)", fontSize = 13.sp)
+                        Switch(
+                            checked = releaseBuildMode,
+                            onCheckedChange = onToggleReleaseBuild
+                        )
+                    }
                     Text(
-                        text = if (offlineModelInstalled) "Offline Model Status: Installed & Ready"
-                        else "Offline Model Status: Not installed (~986 MB)",
+                        text = if (offlineModelInstalled) "Offline Model: Installed & Ready"
+                        else "Offline Model: Not installed (~986 MB)",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
@@ -348,6 +477,7 @@ private fun MessageBubble(
     onApply: () -> Unit,
     onBuildApk: () -> Unit
 ) {
+    var showTechDetails by remember { mutableStateOf(false) }
     val bg = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
     else MaterialTheme.colorScheme.surfaceVariant
 
@@ -369,6 +499,27 @@ private fun MessageBubble(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(message.text, fontSize = 14.sp)
+
+                if (message.technicalLog != null) {
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = { showTechDetails = !showTechDetails },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            if (showTechDetails) "Hide Technical Details" else "Show Technical Details",
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (showTechDetails) {
+                        Text(
+                            text = message.technicalLog,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFCCCCCC)
+                        )
+                    }
+                }
 
                 if (message.proposedPatches.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))

@@ -6,7 +6,10 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-class ProjectPatchEngine(private val workspaceRoot: File) {
+class ProjectPatchEngine(
+    private val workspaceRoot: File,
+    private val backupManager: ProjectBackupManager
+) {
 
     private val modifyRegex = Regex(
         """<<<MODIFY path="([^"]+)"\s*<<<SEARCH\r?\n(.*?)\r?\n===\r?\n(.*?)\r?\n>>>""",
@@ -25,35 +28,28 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
 
         writeRel(
             "app/src/main/AndroidManifest.xml",
-            """
-            <?xml version="1.0" encoding="utf-8"?>
-            <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-                package="com.luna.generated">
-                <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-                <application
-                    android:label="Luna App"
-                    android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                    <activity
-                        android:name=".MainActivity"
-                        android:exported="true">
-                        <intent-filter>
-                            <action android:name="android.intent.action.MAIN" />
-                            <category android:name="android.intent.category.LAUNCHER" />
-                        </intent-filter>
-                    </activity>
-                </application>
-            </manifest>
-            """.trimIndent()
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n" +
+            "    package=\"com.luna.generated\">\n" +
+            "    <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"35\" />\n" +
+            "    <application\n" +
+            "        android:label=\"Luna App\"\n" +
+            "        android:theme=\"@android:style/Theme.DeviceDefault.NoActionBar\">\n" +
+            "        <activity\n" +
+            "            android:name=\".MainActivity\"\n" +
+            "            android:exported=\"true\">\n" +
+            "            <intent-filter>\n" +
+            "                <action android:name=\"android.intent.action.MAIN\" />\n" +
+            "                <category android:name=\"android.intent.category.LAUNCHER\" />\n" +
+            "            </intent-filter>\n" +
+            "        </activity>\n" +
+            "    </application>\n" +
+            "</manifest>\n"
         )
 
         writeRel(
             "app/src/main/res/values/strings.xml",
-            """
-            <?xml version="1.0" encoding="utf-8"?>
-            <resources>
-                <string name="app_name">Luna App</string>
-            </resources>
-            """.trimIndent()
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">Luna App</string>\n</resources>"
         )
 
         writeRel(
@@ -160,6 +156,17 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
         writeRel("app/src/main/AndroidManifest.xml", manifestXml)
     }
 
+    fun updateSingleFileFromEditor(relPath: String, newContent: String): Result<String> = runCatching {
+        val target = File(workspaceRoot, relPath).canonicalFile
+        if (!target.path.startsWith(workspaceRoot.canonicalPath)) {
+            error("Unsafe path: $relPath")
+        }
+        backupManager.createSnapshot("Manual Edit")
+        target.parentFile?.mkdirs()
+        target.writeText(if (relPath.endsWith(".xml")) newContent.trim() else newContent)
+        "Saved $relPath"
+    }
+
     private fun writeRel(relPath: String, content: String) {
         val f = File(workspaceRoot, relPath)
         f.parentFile?.mkdirs()
@@ -234,7 +241,7 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
         return patches
     }
 
-    fun applyPatchesSafely(patches: List<CodePatch>): Result<String> {
+    fun applyPatchesSafely(patches: List<CodePatch>, snapshotReason: String = "AI Patch"): Result<String> {
         val stagedWrites = mutableListOf<Pair<File, String>>()
 
         for (patch in patches) {
@@ -266,6 +273,7 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
             }
         }
 
+        backupManager.createSnapshot(snapshotReason)
         stagedWrites.forEach { (file, newContent) ->
             file.parentFile?.mkdirs()
             file.writeText(if (file.extension == "xml") newContent.trim() else newContent)
