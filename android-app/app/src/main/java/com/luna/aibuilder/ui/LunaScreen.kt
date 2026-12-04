@@ -10,11 +10,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
@@ -36,6 +38,8 @@ fun LunaBuilderScreen(
     activeMode: LunaExecutionMode,
     preferOffline: Boolean,
     isStreaming: Boolean,
+    isBuildingApk: Boolean,
+    hasBuiltApk: Boolean,
     offlineModelInstalled: Boolean,
     downloadProgress: Int?,
     statusBanner: String?,
@@ -44,6 +48,9 @@ fun LunaBuilderScreen(
     onStopGenerating: () -> Unit,
     onClearChat: () -> Unit,
     onApplyPatches: (String, List<CodePatch>) -> Unit,
+    onBuildApk: () -> Unit,
+    onInstallApk: () -> Unit,
+    onDownloadApk: () -> Unit,
     onExportProjectZip: () -> Unit,
     onDownloadOfflineModel: () -> Unit,
     onImportOfflineModel: () -> Unit,
@@ -110,6 +117,59 @@ fun LunaBuilderScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            // Quick Build / Install / Download APK Action Bar
+            Surface(tonalElevation = 2.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onBuildApk,
+                        enabled = !isBuildingApk && !isStreaming,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isBuildingApk) "Building..." else "Build APK", fontSize = 12.sp)
+                    }
+
+                    if (hasBuiltApk) {
+                        Button(
+                            onClick = onInstallApk,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Install APK", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onDownloadApk,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save", fontSize = 12.sp)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onExportProjectZip,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Export ZIP", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            if (isBuildingApk) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
             if (statusBanner != null) {
                 Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text(
@@ -142,7 +202,8 @@ fun LunaBuilderScreen(
                     items(messages, key = { it.id }) { msg ->
                         MessageBubble(
                             message = msg,
-                            onApply = { onApplyPatches(msg.id, msg.proposedPatches) }
+                            onApply = { onApplyPatches(msg.id, msg.proposedPatches) },
+                            onBuildApk = onBuildApk
                         )
                     }
                 }
@@ -157,7 +218,7 @@ fun LunaBuilderScreen(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Ask Luna AI to build, modify, or debug...") },
+                        placeholder = { Text("Tell Luna what app to create or edit...") },
                         maxLines = 4
                     )
                     Spacer(Modifier.width(8.dp))
@@ -192,21 +253,10 @@ fun LunaBuilderScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Workspace (${projectFiles.size} files)",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Button(onClick = onExportProjectZip) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Export ZIP")
-                            }
-                        }
+                        Text(
+                            "Workspace (${projectFiles.size} files)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
                     }
                     items(projectFiles, key = { it.path }) { file ->
                         Card(
@@ -255,8 +305,8 @@ fun LunaBuilderScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "• First-party integrated intelligence (no external AI accounts or user API keys).\n" +
-                        "• Cloud Mode connects to your owner-hosted Luna backend.\n" +
-                        "• Offline Mode runs Apache-2.0 Qwen2.5-Coder 1.5B (Q4_K_M) directly on your phone via llama.cpp."
+                        "• Offline Mode runs Apache-2.0 Qwen2.5-Coder 1.5B (Q4_K_M) directly on your phone.\n" +
+                        "• Tap Build APK to compile via your Luna backend, or Export ZIP to compile on GitHub Actions."
                     )
                     Text(
                         text = if (offlineModelInstalled) "Offline Model Status: Installed & Ready"
@@ -293,7 +343,11 @@ fun LunaBuilderScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, onApply: () -> Unit) {
+private fun MessageBubble(
+    message: ChatMessage,
+    onApply: () -> Unit,
+    onBuildApk: () -> Unit
+) {
     val bg = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
     else MaterialTheme.colorScheme.surfaceVariant
 
@@ -318,14 +372,21 @@ private fun MessageBubble(message: ChatMessage, onApply: () -> Unit) {
 
                 if (message.proposedPatches.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = onApply,
-                        enabled = !message.patchesApplied
-                    ) {
-                        Text(
-                            if (message.patchesApplied) "Changes Applied"
-                            else "Apply ${message.proposedPatches.size} Verified Patch(es)"
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onApply,
+                            enabled = !message.patchesApplied
+                        ) {
+                            Text(
+                                if (message.patchesApplied) "Applied"
+                                else "Apply (${message.proposedPatches.size})"
+                            )
+                        }
+                        if (message.patchesApplied) {
+                            OutlinedButton(onClick = onBuildApk) {
+                                Text("Build APK")
+                            }
+                        }
                     }
                 }
             }

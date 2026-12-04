@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var patchEngine: ProjectPatchEngine
     private lateinit var router: LunaEngineRouter
     private lateinit var store: ConversationStore
+    private lateinit var apkBuilder: ApkBuilderClient
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
         patchEngine.seedSampleProjectIfEmpty()
         router = LunaEngineRouter(applicationContext)
         store = ConversationStore(applicationContext)
+        apkBuilder = ApkBuilderClient(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -37,6 +39,8 @@ class MainActivity : ComponentActivity() {
                 }
                 var files by remember { mutableStateOf(patchEngine.listProjectFiles()) }
                 var isStreaming by remember { mutableStateOf(false) }
+                var isBuildingApk by remember { mutableStateOf(false) }
+                var hasBuiltApk by remember { mutableStateOf(apkBuilder.hasBuiltApk()) }
                 var offlineModelInstalled by remember { mutableStateOf(router.hasOfflineModel()) }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var banner by remember { mutableStateOf<String?>(null) }
@@ -70,6 +74,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val apkSaver = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+                ) { uri ->
+                    if (uri != null) {
+                        apkBuilder.saveApkToUri(uri)
+                            .onSuccess { banner = it }
+                            .onFailure { banner = "Save failed: ${it.message}" }
+                    }
+                }
+
                 val activeMode = router.resolveMode(preferOffline)
                 val messages = remember {
                     val saved = store.loadMessages(patchEngine)
@@ -81,7 +95,7 @@ class MainActivity : ComponentActivity() {
                                 ChatMessage(
                                     id = "welcome",
                                     isUser = false,
-                                    text = "Welcome to Luna AI Builder. No API keys or external accounts needed. Saved chats and your offline model stay ready.",
+                                    text = "Welcome to Luna AI Builder. Tell me what app to build, tap Apply, then tap Build APK / Install APK or Export ZIP.",
                                     modeUsed = activeMode
                                 )
                             )
@@ -95,6 +109,8 @@ class MainActivity : ComponentActivity() {
                     activeMode = activeMode,
                     preferOffline = preferOffline,
                     isStreaming = isStreaming,
+                    isBuildingApk = isBuildingApk,
+                    hasBuiltApk = hasBuiltApk,
                     offlineModelInstalled = offlineModelInstalled,
                     downloadProgress = downloadProgress,
                     statusBanner = banner,
@@ -120,6 +136,28 @@ class MainActivity : ComponentActivity() {
                     },
                     onNavigateBackToBackground = {
                         moveTaskToBack(true)
+                    },
+                    onBuildApk = {
+                        lifecycleScope.launch {
+                            isBuildingApk = true
+                            banner = "Compiling Android APK via Luna Build Server..."
+                            apkBuilder.buildApkOnLunaBackend(files)
+                                .onSuccess {
+                                    hasBuiltApk = true
+                                    banner = "APK built successfully! Tap Install APK or Save."
+                                }
+                                .onFailure { err ->
+                                    banner = err.message
+                                }
+                            isBuildingApk = false
+                        }
+                    },
+                    onInstallApk = {
+                        apkBuilder.launchSystemApkInstaller()
+                            .onFailure { banner = it.message }
+                    },
+                    onDownloadApk = {
+                        apkSaver.launch("luna-generated-app.apk")
                     },
                     onExportProjectZip = {
                         zipExporter.launch("luna-project.zip")

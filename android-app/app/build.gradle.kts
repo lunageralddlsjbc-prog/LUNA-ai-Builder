@@ -16,6 +16,7 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        // Replace with your deployed luna-backend HTTPS URL when hosted
         buildConfigField("String", "LUNA_CLOUD_BASE_URL", "\"https://api.luna-builder.example.com\"")
 
         ndk {
@@ -45,6 +46,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
