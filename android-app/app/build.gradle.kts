@@ -16,7 +16,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Replace with your deployed luna-backend HTTPS URL when hosted
         buildConfigField("String", "LUNA_CLOUD_BASE_URL", "\"https://api.luna-builder.example.com\"")
 
         ndk {
@@ -33,6 +32,24 @@ android {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA",
+                "module-info.class"
+            )
         }
     }
 
@@ -59,4 +76,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // On-device Android APK compiler (100% offline on phone)
+    implementation("org.eclipse.jdt:ecj:3.13.102")
+    implementation("com.jakewharton.android.repackaged:dalvik-dx:16.0.1")
+    implementation("com.android.tools.build:apksig:8.3.0")
 }

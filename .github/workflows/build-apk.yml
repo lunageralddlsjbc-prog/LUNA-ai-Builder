@@ -35,6 +35,23 @@ jobs:
           yes | sdkmanager --licenses || true
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
+      - name: Bundle On-Phone Toolchain (aapt2 arm64, android.jar, debug keystore)
+        run: |
+          mkdir -p android-app/app/src/main/jniLibs/arm64-v8a
+          mkdir -p android-app/app/src/main/assets
+          curl -fL "https://github.com/ReVanced/aapt2/releases/download/v1.0.0/aapt2-arm64-v8a" \
+            -o android-app/app/src/main/jniLibs/arm64-v8a/libaapt2.so
+          chmod +x android-app/app/src/main/jniLibs/arm64-v8a/libaapt2.so
+          cp "$ANDROID_HOME/platforms/android-35/android.jar" android-app/app/src/main/assets/android.jar
+          rm -f android-app/app/src/main/assets/luna_debug.p12
+          keytool -genkeypair -v \
+            -keystore android-app/app/src/main/assets/luna_debug.p12 \
+            -storetype PKCS12 \
+            -alias luna \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=Luna AI Builder,O=Luna,C=PH"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
