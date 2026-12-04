@@ -140,8 +140,8 @@ class MainActivity : ComponentActivity() {
                     onBuildApk = {
                         lifecycleScope.launch {
                             isBuildingApk = true
-                            banner = "Compiling Android APK via Luna Build Server..."
-                            apkBuilder.buildApkOnLunaBackend(files)
+                            banner = "Compiling APK directly on your phone..."
+                            apkBuilder.buildApkLocallyOnPhone(files)
                                 .onSuccess {
                                     hasBuiltApk = true
                                     banner = "APK built successfully! Tap Install APK or Save."

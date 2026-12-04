@@ -152,7 +152,7 @@ class LunaEngineRouter(private val context: Context) {
         val q = prompt.lowercase()
         val keywords = listOf(
             "code", "file", "fix", "bug", "error", "edit", "modify", "create",
-            "build", "app", "project", "kotlin", "main", "ui", "screen", "add", "apk", "make"
+            "build", "app", "project", "java", "main", "ui", "screen", "add", "apk", "make"
         )
         return keywords.any { q.contains(it) }
     }
@@ -178,21 +178,12 @@ class LunaEngineRouter(private val context: Context) {
         }
 
         val buildMode = isBuildOrCodeRequest(userMessage)
-        val mainActivity = projectFiles.firstOrNull { it.path.endsWith("MainActivity.kt") }
-        val manifest = projectFiles.firstOrNull { it.path.endsWith("AndroidManifest.xml") }
+        val mainActivity = projectFiles.firstOrNull { it.path.endsWith("MainActivity.java") }
 
         val contextSection = if (buildMode && mainActivity != null) {
-            buildString {
-                append("Workspace files you will update:\n")
-                append("FILE: ${mainActivity.path}\n${mainActivity.content.take(900)}\n")
-                if (manifest != null) {
-                    append("FILE: ${manifest.path}\n${manifest.content.take(400)}\n")
-                }
-                append("\n")
-            }
+            "Existing MainActivity.java:\n${mainActivity.content.take(900)}\n\n"
         } else ""
 
-        // Keep last 2 turns only so offline prompt evaluation stays fast
         val pastTurns = history
             .dropLast(2)
             .filter { it.id != "welcome" && it.text.isNotBlank() }
@@ -201,14 +192,14 @@ class LunaEngineRouter(private val context: Context) {
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
             if (buildMode) {
-                append("You are LUNA AI, an Android Jetpack Compose app generator inside Luna AI Builder. ")
-                append("NEVER write step-by-step terminal or Android Studio instructions. ")
-                append("ALWAYS output file blocks using <<<CREATE path=\"...\">>> so Luna applies them to the project automatically. ")
-                append("Update app/src/main/java/com/luna/generated/MainActivity.kt (package com.luna.generated) with complete, compilable Jetpack Compose code:\n")
-                append("<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.kt\"\n")
-                append("package com.luna.generated\n...full Kotlin file...\n>>>")
+                append("You are LUNA AI, an Android Java app builder inside Luna AI Builder. ")
+                append("NEVER write terminal or Android Studio instructions. ")
+                append("Use ONLY standard Android SDK classes (android.app.Activity, LinearLayout, RelativeLayout, FrameLayout, TextView, Button, EditText, ImageView, GradientDrawable, Color, Gravity) — NO AndroidX, NO Jetpack Compose, NO Kotlin. ")
+                append("Output the complete updated file inside:\n")
+                append("<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.java\"\n")
+                append("package com.luna.generated;\n...valid Java 8 class MainActivity extends Activity...\n>>>")
             } else {
-                append("You are LUNA AI, an integrated software assistant. Be clear and concise.")
+                append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Be clear and concise.")
             }
             append("<|im_end|>\n")
 
