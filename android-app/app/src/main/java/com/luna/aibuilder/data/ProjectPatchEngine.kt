@@ -185,7 +185,7 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
                                 Text("Built with Luna AI", style = MaterialTheme.typography.headlineMedium)
                                 Spacer(Modifier.height(16.dp))
                                 Button(onClick = { count++ }) {
-                                    Text("Tapped $count times")
+                                    Text("Tapped " + count + " times")
                                 }
                             }
                         }
