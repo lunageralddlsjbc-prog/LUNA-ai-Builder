@@ -60,6 +60,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val zipExporter = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/zip")
+                ) { uri ->
+                    if (uri != null) {
+                        patchEngine.exportProjectZip(applicationContext, uri)
+                            .onSuccess { banner = it }
+                            .onFailure { banner = "Export failed: ${it.message}" }
+                    }
+                }
+
                 val activeMode = router.resolveMode(preferOffline)
                 val messages = remember {
                     val saved = store.loadMessages(patchEngine)
@@ -111,6 +121,9 @@ class MainActivity : ComponentActivity() {
                     onNavigateBackToBackground = {
                         moveTaskToBack(true)
                     },
+                    onExportProjectZip = {
+                        zipExporter.launch("luna-project.zip")
+                    },
                     onDownloadOfflineModel = {
                         lifecycleScope.launch {
                             downloadProgress = 0
@@ -140,7 +153,7 @@ class MainActivity : ComponentActivity() {
                         val modeNow = router.resolveMode(preferOffline)
                         messages.add(ChatMessage(UUID.randomUUID().toString(), true, prompt, modeNow))
                         val replyId = UUID.randomUUID().toString()
-                        messages.add(ChatMessage(replyId, false, "Loading Luna Local Engine...", modeNow))
+                        messages.add(ChatMessage(replyId, false, "Thinking...", modeNow))
                         store.saveMessages(messages)
                         isStreaming = true
                         banner = null

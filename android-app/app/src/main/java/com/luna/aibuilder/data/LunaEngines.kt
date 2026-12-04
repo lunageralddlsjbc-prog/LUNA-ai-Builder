@@ -142,7 +142,7 @@ class LunaEngineRouter(private val context: Context) {
         mode: LunaExecutionMode
     ): Flow<LunaStreamEvent> {
         return if (mode == LunaExecutionMode.OFFLINE) {
-            runOfflineEngine(userMessage, projectFiles)
+            runOfflineEngine(userMessage, projectFiles, history)
         } else {
             runCloudEngine(conversationId, userMessage, projectFiles, history)
         }
@@ -152,14 +152,15 @@ class LunaEngineRouter(private val context: Context) {
         val q = prompt.lowercase()
         val keywords = listOf(
             "code", "file", "fix", "bug", "error", "edit", "modify", "create",
-            "build", "app", "project", "kotlin", "main", "readme", "function", "add"
+            "build", "app", "project", "kotlin", "main", "readme", "function", "add", "apk"
         )
         return keywords.any { q.contains(it) }
     }
 
     private fun runOfflineEngine(
         userMessage: String,
-        projectFiles: List<ProjectFile>
+        projectFiles: List<ProjectFile>,
+        history: List<ChatMessage>
     ): Flow<LunaStreamEvent> = flow {
         if (!hasOfflineModel()) {
             emit(
@@ -180,20 +181,37 @@ class LunaEngineRouter(private val context: Context) {
         val includeCode = needsProjectContext(userMessage)
         val contextSection = if (includeCode) {
             val filesText = projectFiles.take(3).joinToString("\n") { f ->
-                "FILE: ${f.path}\n${f.content.take(700)}"
+                "FILE: ${f.path}\n${f.content.take(550)}"
             }
-            "Project files:\n$filesText\n\n"
+            "Current project files:\n$filesText\n\n"
         } else {
             ""
         }
 
+        // Keep last 4 completed turns before the newly appended user/thinking placeholders
+        val pastTurns = history
+            .dropLast(2)
+            .filter { it.id != "welcome" && it.text.isNotBlank() }
+            .takeLast(4)
+
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
-            append("You are LUNA AI, an integrated software assistant. Be clear and concise.")
+            append("You are LUNA AI inside Luna AI Builder. Be honest and concise. ")
+            append("You can design apps, write and modify code files, explain code, and fix bugs. ")
+            append("You CANNOT compile a binary .apk directly inside offline mode yet; to build an APK, ")
+            append("tell the user to export the project ZIP from the Files tab and compile with Android Studio or GitHub Actions.")
             if (includeCode) {
-                append(" For file edits use:\n<<<MODIFY path=\"file\"\n<<<SEARCH\nold\n===\nnew\n>>>")
+                append("\nTo modify existing files use:\n<<<MODIFY path=\"file\"\n<<<SEARCH\nold\n===\nnew\n>>>")
+                append("\nTo create new files use:\n<<<CREATE path=\"file\"\ncontent\n>>>")
             }
             append("<|im_end|>\n")
+
+            pastTurns.forEach { msg ->
+                val role = if (msg.isUser) "user" else "assistant"
+                append("<|im_start|>").append(role).append("\n")
+                append(msg.text.take(400)).append("<|im_end|>\n")
+            }
+
             append("<|im_start|>user\n")
             append(contextSection)
             append(userMessage).append("<|im_end|>\n")

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Stop
@@ -43,6 +44,7 @@ fun LunaBuilderScreen(
     onStopGenerating: () -> Unit,
     onClearChat: () -> Unit,
     onApplyPatches: (String, List<CodePatch>) -> Unit,
+    onExportProjectZip: () -> Unit,
     onDownloadOfflineModel: () -> Unit,
     onImportOfflineModel: () -> Unit,
     onNavigateBackToBackground: () -> Unit
@@ -190,10 +192,21 @@ fun LunaBuilderScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        Text(
-                            "Local Workspace (${projectFiles.size} files)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Workspace (${projectFiles.size} files)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Button(onClick = onExportProjectZip) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export ZIP")
+                            }
+                        }
                     }
                     items(projectFiles, key = { it.path }) { file ->
                         Card(

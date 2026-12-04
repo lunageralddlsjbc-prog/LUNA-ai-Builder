@@ -1,6 +1,10 @@
 package com.luna.aibuilder.data
 
+import android.content.Context
+import android.net.Uri
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class ProjectPatchEngine(private val workspaceRoot: File) {
 
@@ -42,6 +46,20 @@ class ProjectPatchEngine(private val workspaceRoot: File) {
             }
             .sortedBy { it.path }
             .toList()
+    }
+
+    fun exportProjectZip(context: Context, destUri: Uri): Result<String> = runCatching {
+        val files = listProjectFiles()
+        context.contentResolver.openOutputStream(destUri)?.use { out ->
+            ZipOutputStream(out).use { zip ->
+                files.forEach { f ->
+                    zip.putNextEntry(ZipEntry(f.path))
+                    zip.write(f.content.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+        } ?: error("Unable to open export destination.")
+        "Exported ${files.size} project file(s) to ZIP."
     }
 
     fun parsePatches(aiOutput: String): List<CodePatch> {
