@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -36,25 +37,13 @@ import com.luna.aibuilder.data.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LunaBuilderScreen(
-    messages: List<ChatMessage>,
-    projectFiles: List<ProjectFile>,
-    backups: List<BackupSnapshot>,
-    repairHistory: List<RepairRecord>,
-    lastBuiltApk: BuiltApkInfo?,
-    currentBuildStage: String?,
+    uiState: LunaUiState,
     activeMode: LunaExecutionMode,
-    preferOffline: Boolean,
-    releaseBuildMode: Boolean,
-    isStreaming: Boolean,
-    isBuildingApk: Boolean,
-    hasBuiltApk: Boolean,
-    offlineModelLabel: String,
-    downloadProgress: Int?,
-    statusBanner: String?,
     onToggleOffline: (Boolean) -> Unit,
     onToggleReleaseBuild: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
     onStopGenerating: () -> Unit,
+    onCancelDownload: () -> Unit,
     onClearChat: () -> Unit,
     onApplyPatches: (String, List<CodePatch>) -> Unit,
     onSaveEditedFile: (String, String) -> Unit,
@@ -76,9 +65,9 @@ fun LunaBuilderScreen(
     var editorText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(uiState.messages.size, uiState.messages.lastOrNull()?.text?.length) {
+        if (uiState.messages.isNotEmpty()) {
+            listState.animateScrollToItem(uiState.messages.lastIndex)
         }
     }
 
@@ -100,7 +89,7 @@ fun LunaBuilderScreen(
                         Text("LUNA", fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
                         AssistChip(
-                            onClick = { onToggleOffline(!preferOffline) },
+                            onClick = { onToggleOffline(!uiState.preferOffline) },
                             label = {
                                 Text(
                                     text = if (activeMode == LunaExecutionMode.CLOUD) "ONLINE" else "OFFLINE",
@@ -152,19 +141,19 @@ fun LunaBuilderScreen(
                 ) {
                     Button(
                         onClick = onBuildApk,
-                        enabled = !isBuildingApk && !isStreaming,
+                        enabled = !uiState.isBuildingApk && !uiState.isStreaming,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            if (isBuildingApk) "Building..."
-                            else if (releaseBuildMode) "Build Release" else "Build APK",
+                            if (uiState.isBuildingApk) "Building..."
+                            else if (uiState.releaseBuildMode) "Build Release" else "Build APK",
                             fontSize = 12.sp
                         )
                     }
 
-                    if (hasBuiltApk) {
+                    if (uiState.hasBuiltApk) {
                         Button(
                             onClick = onInstallApk,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -194,11 +183,11 @@ fun LunaBuilderScreen(
                 }
             }
 
-            if (isBuildingApk) {
+            if (uiState.isBuildingApk) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (currentBuildStage != null) {
+                if (uiState.currentBuildStage != null) {
                     Text(
-                        text = currentBuildStage,
+                        text = uiState.currentBuildStage,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -206,23 +195,38 @@ fun LunaBuilderScreen(
                 }
             }
 
-            if (statusBanner != null) {
+            if (uiState.statusBanner != null) {
                 Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-                    Text(
-                        text = statusBanner,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
-                        fontSize = 12.sp
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = uiState.statusBanner,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp
+                        )
+                        if (uiState.downloadProgress != null) {
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel Download", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
                 }
             }
 
-            if (lastBuiltApk != null && !isBuildingApk) {
+            if (uiState.lastBuiltApk != null && !uiState.isBuildingApk) {
+                val info = uiState.lastBuiltApk
                 Surface(tonalElevation = 1.dp) {
                     Text(
-                        text = "${lastBuiltApk.buildModeLabel} • ${lastBuiltApk.sizeBytes / 1024} KB • " +
-                               "Verified: ${lastBuiltApk.signatureVerified} • ${lastBuiltApk.totalDurationMs / 1000.0}s",
+                        text = "${info.buildModeLabel} • ${info.sizeBytes / 1024} KB • " +
+                               "Verified: ${info.signatureVerified} • ${info.totalDurationMs / 1000.0}s",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -232,9 +236,9 @@ fun LunaBuilderScreen(
                 }
             }
 
-            if (downloadProgress != null) {
+            if (uiState.downloadProgress != null) {
                 LinearProgressIndicator(
-                    progress = { downloadProgress / 100f },
+                    progress = { uiState.downloadProgress / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -249,7 +253,7 @@ fun LunaBuilderScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(vertical = 12.dp)
                 ) {
-                    items(messages, key = { it.id }) { msg ->
+                    items(uiState.messages, key = { it.id }) { msg ->
                         MessageBubble(
                             message = msg,
                             onApply = { onApplyPatches(msg.id, msg.proposedPatches) },
@@ -272,7 +276,7 @@ fun LunaBuilderScreen(
                         maxLines = 4
                     )
                     Spacer(Modifier.width(8.dp))
-                    if (isStreaming) {
+                    if (uiState.isStreaming || uiState.isBuildingApk) {
                         FilledIconButton(
                             onClick = onStopGenerating,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -309,7 +313,7 @@ fun LunaBuilderScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Code Editor (${projectFiles.size} files)",
+                                "Code Editor (${uiState.projectFiles.size} files)",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             TextButton(onClick = onExportProjectZip) {
@@ -317,7 +321,7 @@ fun LunaBuilderScreen(
                             }
                         }
                     }
-                    items(projectFiles, key = { it.path }) { file ->
+                    items(uiState.projectFiles, key = { it.path }) { file ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -384,11 +388,11 @@ fun LunaBuilderScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Recent Repairs (${repairHistory.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    if (repairHistory.isEmpty()) {
+                    Text("Recent Repairs (${uiState.repairHistory.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (uiState.repairHistory.isEmpty()) {
                         Text("No repair attempts recorded in this session.", fontSize = 12.sp, color = Color.Gray)
                     } else {
-                        repairHistory.takeLast(5).forEach { rec ->
+                        uiState.repairHistory.takeLast(5).forEach { rec ->
                             Text(
                                 "• Try #${rec.attempt}: ${rec.errorSummary.take(80)} " +
                                 "[${if (rec.succeeded) "Fixed" else "Failed"}]",
@@ -397,11 +401,11 @@ fun LunaBuilderScreen(
                         }
                     }
                     HorizontalDivider()
-                    Text("Automatic Backups (${backups.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    if (backups.isEmpty()) {
+                    Text("Automatic Backups (${uiState.backups.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (uiState.backups.isEmpty()) {
                         Text("Backups are created automatically before edits.", fontSize = 12.sp, color = Color.Gray)
                     } else {
-                        backups.forEach { snap ->
+                        uiState.backups.forEach { snap ->
                             OutlinedButton(
                                 onClick = {
                                     showBackupDialog = false
@@ -424,12 +428,13 @@ fun LunaBuilderScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("Luna AI Engine & Offline Models") },
+            title = { Text("Luna AI Engine & Local Models") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "• First-party integrated intelligence (no external AI accounts or API keys).\n" +
-                        "• Upgrade to 3B for stronger Android coding quality on 6GB+ RAM phones.",
+                        "• First-party engine—no external AI accounts or API keys.\n" +
+                        "• Tip: Keep your .gguf file saved in Downloads so importing it after reinstalling any test APK takes only a few seconds.\n" +
+                        "• Background Mode: You can switch to Facebook/other apps while Luna generates and builds; a notification alerts you when ready.",
                         fontSize = 12.sp
                     )
                     Row(
@@ -439,43 +444,54 @@ fun LunaBuilderScreen(
                     ) {
                         Text("Release APK Signing (V2+V3)", fontSize = 13.sp)
                         Switch(
-                            checked = releaseBuildMode,
+                            checked = uiState.releaseBuildMode,
                             onCheckedChange = onToggleReleaseBuild
                         )
                     }
                     Text(
-                        text = "Active Model: $offlineModelLabel",
+                        text = "Active Model: ${uiState.offlineModelLabel}",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
                     Button(
                         onClick = {
                             showAboutDialog = false
-                            onDownload3BModel()
-                        },
-                        enabled = downloadProgress == null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Download Smarter 3B Coder (~1.93 GB)")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showAboutDialog = false
-                            onDownload15BModel()
-                        },
-                        enabled = downloadProgress == null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Download Fast 1.5B Coder (~986 MB)")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showAboutDialog = false
                             onImportOfflineModel()
                         },
+                        enabled = uiState.downloadProgress == null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Import .gguf File from Phone")
+                        Text("Import .gguf File from Phone (Fast)")
+                    }
+                    if (uiState.downloadProgress != null) {
+                        OutlinedButton(
+                            onClick = {
+                                showAboutDialog = false
+                                onCancelDownload()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel Active Download (${uiState.downloadProgress}%)")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                showAboutDialog = false
+                                onDownload3BModel()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Download Smarter 3B Coder (~1.93 GB)")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showAboutDialog = false
+                                onDownload15BModel()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Download Fast 1.5B Coder (~986 MB)")
+                        }
                     }
                 }
             },
