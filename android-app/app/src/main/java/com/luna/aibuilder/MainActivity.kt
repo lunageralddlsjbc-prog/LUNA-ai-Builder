@@ -2,13 +2,16 @@ package com.luna.aibuilder
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
 import com.luna.aibuilder.data.*
 import com.luna.aibuilder.ui.LunaBuilderScreen
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -27,11 +30,31 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                var preferOffline by remember { mutableStateOf(false) }
+                var preferOffline by remember { mutableStateOf(true) }
                 var files by remember { mutableStateOf(patchEngine.listProjectFiles()) }
                 var isStreaming by remember { mutableStateOf(false) }
+                var offlineModelInstalled by remember { mutableStateOf(router.hasOfflineModel()) }
+                var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var banner by remember { mutableStateOf<String?>(null) }
                 val conversationId = remember { UUID.randomUUID().toString() }
+
+                val filePicker = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        lifecycleScope.launch {
+                            banner = "Importing local .gguf model..."
+                            router.importLocalModelFromUri(uri)
+                                .onSuccess {
+                                    offlineModelInstalled = router.hasOfflineModel()
+                                    banner = it
+                                }
+                                .onFailure {
+                                    banner = "Import failed: ${it.message}"
+                                }
+                        }
+                    }
+                }
 
                 val activeMode = router.resolveMode(preferOffline)
                 val messages = remember {
@@ -39,7 +62,7 @@ class MainActivity : ComponentActivity() {
                         ChatMessage(
                             id = "welcome",
                             isUser = false,
-                            text = "Welcome to Luna AI Builder. No API keys or external accounts needed. Ask me to plan, generate, modify, or debug your project.",
+                            text = "Welcome to Luna AI Builder. No API keys or external accounts needed. Tap (i) at top right to download the Offline Coder model (~986 MB) or switch to Cloud once your backend is live.",
                             modeUsed = activeMode
                         )
                     )
@@ -51,8 +74,34 @@ class MainActivity : ComponentActivity() {
                     activeMode = activeMode,
                     preferOffline = preferOffline,
                     isStreaming = isStreaming,
+                    offlineModelInstalled = offlineModelInstalled,
+                    downloadProgress = downloadProgress,
                     statusBanner = banner,
                     onToggleOffline = { preferOffline = it },
+                    onDownloadOfflineModel = {
+                        lifecycleScope.launch {
+                            downloadProgress = 0
+                            banner = "Downloading Qwen2.5-Coder 1.5B (Apache 2.0) for offline mode..."
+                            router.downloadOfflineModel()
+                                .catch { err ->
+                                    downloadProgress = null
+                                    banner = "Download error: ${err.message}"
+                                }
+                                .collect { pct ->
+                                    downloadProgress = pct
+                                    banner = "Downloading offline model: $pct%"
+                                    if (pct == 100) {
+                                        downloadProgress = null
+                                        offlineModelInstalled = router.hasOfflineModel()
+                                        preferOffline = true
+                                        banner = "Offline model installed! Ready to code offline."
+                                    }
+                                }
+                        }
+                    },
+                    onImportOfflineModel = {
+                        filePicker.launch(arrayOf("*/*"))
+                    },
                     onSendMessage = { prompt ->
                         val modeNow = router.resolveMode(preferOffline)
                         messages.add(ChatMessage(UUID.randomUUID().toString(), true, prompt, modeNow))

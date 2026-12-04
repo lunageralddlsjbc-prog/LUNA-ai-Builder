@@ -31,10 +31,14 @@ fun LunaBuilderScreen(
     activeMode: LunaExecutionMode,
     preferOffline: Boolean,
     isStreaming: Boolean,
+    offlineModelInstalled: Boolean,
+    downloadProgress: Int?,
     statusBanner: String?,
     onToggleOffline: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
-    onApplyPatches: (String, List<CodePatch>) -> Unit
+    onApplyPatches: (String, List<CodePatch>) -> Unit,
+    onDownloadOfflineModel: () -> Unit,
+    onImportOfflineModel: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -67,7 +71,7 @@ fun LunaBuilderScreen(
                         Icon(Icons.Default.Code, contentDescription = "Project Files")
                     }
                     IconButton(onClick = { showAboutDialog = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "About Luna AI")
+                        Icon(Icons.Default.Info, contentDescription = "Luna Engine & Offline Setup")
                     }
                 }
             )
@@ -88,6 +92,13 @@ fun LunaBuilderScreen(
                         fontSize = 12.sp
                     )
                 }
+            }
+
+            if (downloadProgress != null) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             if (selectedTab == 0) {
@@ -188,17 +199,43 @@ fun LunaBuilderScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("About Luna AI Engine") },
+            title = { Text("Luna AI Engine & Offline Setup") },
             text = {
-                Text(
-                    "Luna AI is a first-party integrated engineering engine.\n\n" +
-                    "• No external AI accounts or user API keys required.\n" +
-                    "• Cloud Mode connects exclusively to Luna's owner-hosted backend running open-weight models (such as Qwen3-Coder, Apache 2.0).\n" +
-                    "• Offline Mode runs compatible local GGUF models directly on-device and keeps local project editing available without internet."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "• First-party integrated intelligence (no external AI accounts or user API keys).\n" +
+                        "• Cloud Mode connects to your owner-hosted Luna backend.\n" +
+                        "• Offline Mode runs Apache-2.0 Qwen2.5-Coder 1.5B (Q4_K_M) directly on your phone via llama.cpp."
+                    )
+                    Text(
+                        text = if (offlineModelInstalled) "Offline Model Status: Installed & Ready"
+                        else "Offline Model Status: Not installed (~986 MB)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Button(
+                        onClick = {
+                            showAboutDialog = false
+                            onDownloadOfflineModel()
+                        },
+                        enabled = downloadProgress == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (offlineModelInstalled) "Re-download Offline Coder" else "Download Offline Coder (~986 MB)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showAboutDialog = false
+                            onImportOfflineModel()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Import .gguf File from Phone")
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { showAboutDialog = false }) { Text("OK") }
+                TextButton(onClick = { showAboutDialog = false }) { Text("Close") }
             }
         )
     }

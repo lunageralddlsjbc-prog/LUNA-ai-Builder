@@ -3,6 +3,7 @@ package com.luna.aibuilder.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import com.luna.aibuilder.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -19,6 +21,8 @@ import okhttp3.sse.EventSources
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 object LunaLocalNativeBridge {
@@ -26,14 +30,26 @@ object LunaLocalNativeBridge {
         System.loadLibrary("luna_local_engine")
     }
     external fun initModel(modelPath: String): Boolean
-    external fun inferOffline(prompt: String): String
+    external fun inferOfflineBytes(prompt: String): ByteArray
 }
 
 class LunaEngineRouter(private val context: Context) {
 
+    companion object {
+        // Apache 2.0 Qwen2.5-Coder-1.5B-Instruct Q4_K_M (~986 MB)
+        const val DEFAULT_OFFLINE_MODEL_URL =
+            "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
+    }
+
     private val client = OkHttpClient.Builder()
         .readTimeout(120, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val downloadClient = OkHttpClient.Builder()
+        .readTimeout(10, TimeUnit.MINUTES)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build()
 
     val localModelFile: File
@@ -46,7 +62,7 @@ class LunaEngineRouter(private val context: Context) {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun hasOfflineModel(): Boolean = localModelFile.exists() && localModelFile.length() > 1024
+    fun hasOfflineModel(): Boolean = localModelFile.exists() && localModelFile.length() > 10_000_000L
 
     fun resolveMode(preferOffline: Boolean): LunaExecutionMode {
         return when {
@@ -55,6 +71,55 @@ class LunaEngineRouter(private val context: Context) {
             else -> LunaExecutionMode.OFFLINE
         }
     }
+
+    suspend fun importLocalModelFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            localModelFile.parentFile?.mkdirs()
+            val tmp = File(localModelFile.parentFile, "import.tmp")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output, bufferSize = 65536)
+                }
+            } ?: error("Cannot open selected file.")
+            if (localModelFile.exists()) localModelFile.delete()
+            tmp.renameTo(localModelFile)
+            "Offline model imported (${localModelFile.length() / (1024 * 1024)} MB)."
+        }
+    }
+
+    fun downloadOfflineModel(): Flow<Int> = flow {
+        localModelFile.parentFile?.mkdirs()
+        val tmp = File(localModelFile.parentFile, "luna-local-q4.gguf.part")
+        val request = Request.Builder().url(DEFAULT_OFFLINE_MODEL_URL).build()
+        downloadClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
+            val body = resp.body ?: error("Empty download response")
+            val total = body.contentLength()
+            var downloaded = 0L
+            var lastPct = -1
+            body.byteStream().use { input ->
+                FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        if (total > 0) {
+                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 99)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                emit(pct)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (localModelFile.exists()) localModelFile.delete()
+        tmp.renameTo(localModelFile)
+        emit(100)
+    }.flowOn(Dispatchers.IO)
 
     fun streamChat(
         conversationId: String,
@@ -77,9 +142,10 @@ class LunaEngineRouter(private val context: Context) {
         if (!hasOfflineModel()) {
             emit(
                 LunaStreamEvent.Completed(
-                    "Luna Offline Mode is active, but no local `.gguf` model is placed in:\n" +
-                    "`${localModelFile.absolutePath}`.\n\n" +
-                    "You can still edit files, manage your project, and view saved conversations offline."
+                    "No offline model installed yet.\n\n" +
+                    "Tap the (i) Info button at the top right and choose:\n" +
+                    "• Download Luna Offline Coder (~986 MB), or\n" +
+                    "• Import a .gguf model from your phone."
                 )
             )
             return@flow
@@ -87,15 +153,28 @@ class LunaEngineRouter(private val context: Context) {
 
         val ready = LunaLocalNativeBridge.initModel(localModelFile.absolutePath)
         if (!ready) {
-            emit(LunaStreamEvent.Error("Failed to load local model file."))
+            emit(LunaStreamEvent.Error("Failed to load local GGUF model."))
             return@flow
         }
 
-        val contextPrompt = buildString {
-            append("Project files: ").append(projectFiles.joinToString { it.path }).append("\n")
-            append("Request: ").append(userMessage)
+        val filesContext = projectFiles.take(4).joinToString("\n\n") { f ->
+            "FILE: ${f.path}\n${f.content.take(1200)}"
         }
-        val output = LunaLocalNativeBridge.inferOffline(contextPrompt)
+
+        val chatMlPrompt = buildString {
+            append("<|im_start|>system\n")
+            append("You are LUNA AI, an offline software engineering assistant inside Luna AI Builder. ")
+            append("Preserve existing code. For edits use:\n")
+            append("<<<MODIFY path=\"file\"\n<<<SEARCH\nexisting\n===\nreplacement\n>>>\n")
+            append("For new files use:\n<<<CREATE path=\"file\"\ncontents\n>>>\n<|im_end|>\n")
+            append("<|im_start|>user\n")
+            append("Project files:\n").append(filesContext).append("\n\n")
+            append("Request: ").append(userMessage).append("<|im_end|>\n")
+            append("<|im_start|>assistant\n")
+        }
+
+        val bytes = LunaLocalNativeBridge.inferOfflineBytes(chatMlPrompt)
+        val output = String(bytes, StandardCharsets.UTF_8).trim()
         emit(LunaStreamEvent.Completed(output))
     }.flowOn(Dispatchers.IO)
 
@@ -159,7 +238,7 @@ class LunaEngineRouter(private val context: Context) {
 
             override fun onFailure(es: EventSource, t: Throwable?, response: Response?) {
                 val msg = t?.localizedMessage ?: "Luna Cloud unavailable (HTTP ${response?.code})"
-                trySend(LunaStreamEvent.Error("$msg — Switch to Offline Mode or connect your Luna backend."))
+                trySend(LunaStreamEvent.Error("$msg — Tap LUNA CLOUD chip to switch to LUNA OFFLINE, or configure your backend URL."))
                 close()
             }
         }
