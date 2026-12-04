@@ -84,6 +84,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val activeMode = router.resolveMode(preferOffline)
+                val messages = remember {
+                    val saved = store.loadMessages(patchEngine)
+                    mutableStateListOf<ChatMessage>().apply {
+                        if (saved.isNotEmpty()) {
+                            addAll(saved)
+                        } else {
+                            add(
+                                ChatMessage(
+                                    id = "welcome",
+                                    isUser = false,
+                                    text = "Welcome to Luna AI Builder. Describe the app you want and Luna will build the APK directly on your phone.",
+                                    modeUsed = activeMode
+                                )
+                            )
+                        }
+                    }
+                }
+
                 suspend fun compileCurrentWorkspace(replyIdx: Int? = null) {
                     isBuildingApk = true
                     banner = "Compiling APK on your phone..."
@@ -110,25 +129,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     isBuildingApk = false
-                }
-
-                val activeMode = router.resolveMode(preferOffline)
-                val messages = remember {
-                    val saved = store.loadMessages(patchEngine)
-                    mutableStateListOf<ChatMessage>().apply {
-                        if (saved.isNotEmpty()) {
-                            addAll(saved)
-                        } else {
-                            add(
-                                ChatMessage(
-                                    id = "welcome",
-                                    isUser = false,
-                                    text = "Welcome to Luna AI Builder. Describe the app you want and Luna will build the APK directly on your phone.",
-                                    modeUsed = activeMode
-                                )
-                            )
-                        }
-                    }
                 }
 
                 LunaBuilderScreen(
