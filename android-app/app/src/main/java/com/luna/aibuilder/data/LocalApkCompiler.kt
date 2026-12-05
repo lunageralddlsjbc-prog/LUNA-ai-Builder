@@ -101,9 +101,23 @@ class LocalApkCompiler(private val context: Context) {
     }
 
     fun formatReadableError(raw: String): String {
-        val lines = raw.lines()
-        val firstErr = lines.firstOrNull { it.contains("ERROR in") || it.contains("error:") }
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val lineLoc = lines.firstOrNull { it.contains("at line ") }
+        val reason = lines.firstOrNull {
+            !it.startsWith("Java compile error") &&
+            !it.startsWith("ERROR in") &&
+            !it.startsWith("---") &&
+            !it.startsWith("^^^") &&
+            (it.contains("cannot be resolved") ||
+             it.contains("not applicable") ||
+             it.contains("Syntax error") ||
+             it.contains("incompatible types") ||
+             it.contains("Unhandled exception") ||
+             it.contains("error:"))
+        }
         val hint = when {
+            raw.contains("not applicable for the arguments (GradientDrawable)") ->
+                "A GradientDrawable was passed to addView() instead of wrapping it in a View."
             raw.contains("cannot be resolved or is not a field") ->
                 "A missing resource or field name was referenced."
             raw.contains("Syntax error") ->
@@ -112,9 +126,13 @@ class LocalApkCompiler(private val context: Context) {
                 "An unknown class or missing Android SDK import was used."
             raw.contains("aapt2") ->
                 "Android resource or AndroidManifest.xml packaging failed."
-            else -> "Java compilation or APK packaging encountered an issue."
+            else -> "Java compilation encountered an issue."
         }
-        return if (firstErr != null) "$hint\n(${firstErr.trim()})" else hint
+        val detail = listOfNotNull(
+            lineLoc?.substringAfter("MainActivity.java ")?.trim(),
+            reason
+        ).joinToString(" — ")
+        return if (detail.isNotEmpty()) "$hint\n$detail" else hint
     }
 
     fun compileWorkspaceToApk(

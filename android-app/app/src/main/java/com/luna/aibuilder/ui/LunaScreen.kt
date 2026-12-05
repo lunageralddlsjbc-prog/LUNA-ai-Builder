@@ -130,16 +130,16 @@ fun LunaBuilderScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showBackupDialog = true }) {
+                    IconButton(onClick = { showBackupDialog = true }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.History, contentDescription = "Backups & Repairs")
                     }
-                    IconButton(onClick = onClearChat) {
+                    IconButton(onClick = onClearChat, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Clear Chat")
                     }
-                    IconButton(onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }) {
+                    IconButton(onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Code, contentDescription = "Code Editor & Files")
                     }
-                    IconButton(onClick = { showAboutDialog = true }) {
+                    IconButton(onClick = { showAboutDialog = true }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Info, contentDescription = "Engine & Models")
                     }
                 }

@@ -54,6 +54,7 @@ class LunaSessionManager private constructor(private val appContext: Context) {
     val state: StateFlow<LunaUiState> = _state.asStateFlow()
 
     init {
+        Thread { router.warmupOfflineModelIfPresent() }.start()
         patchEngine.seedSampleProjectIfEmpty()
         val preferOff = store.loadPreferOffline(defaultValue = true)
         val saved = store.loadMessages(patchEngine)
