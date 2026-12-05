@@ -4,7 +4,6 @@
 #include <mutex>
 #include <atomic>
 #include <algorithm>
-#include <thread>
 #include <android/log.h>
 #include "llama.h"
 
@@ -13,13 +12,44 @@
 
 static std::mutex g_mutex;
 static llama_model * g_model = nullptr;
+static llama_context * g_ctx = nullptr;
+static int g_ctx_size = 0;
 static std::string g_loaded_path;
 static std::atomic<bool> g_cancel{false};
+
+static void free_ctx_locked() {
+    if (g_ctx != nullptr) {
+        llama_free(g_ctx);
+        g_ctx = nullptr;
+        g_ctx_size = 0;
+    }
+}
+
+static bool ensure_ctx_locked(int needed_ctx) {
+    if (g_model == nullptr) return false;
+    if (g_ctx != nullptr && g_ctx_size >= needed_ctx) {
+        llama_memory_clear(llama_get_memory(g_ctx), true);
+        return true;
+    }
+    free_ctx_locked();
+    int target_ctx = std::max(3072, needed_ctx);
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx = target_ctx;
+    cparams.n_batch = 512;
+    cparams.n_threads = 2;        // Stay on fast big CPU cores during token generation
+    cparams.n_threads_batch = 4;  // Parallelize prompt prefill
+
+    g_ctx = llama_init_from_model(g_model, cparams);
+    if (g_ctx == nullptr) return false;
+    g_ctx_size = target_ctx;
+    return true;
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_luna_aibuilder_data_LunaLocalNativeBridge_unloadModel(
         JNIEnv* /* env */, jobject /* this */) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    free_ctx_locked();
     if (g_model != nullptr) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -37,9 +67,10 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_initModel(
     env->ReleaseStringUTFChars(modelPath, path);
 
     if (g_model != nullptr && g_loaded_path == pathStr) {
-        return JNI_TRUE;
+        return ensure_ctx_locked(3072) ? JNI_TRUE : JNI_FALSE;
     }
 
+    free_ctx_locked();
     if (g_model != nullptr) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -57,7 +88,11 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_initModel(
     }
 
     g_loaded_path = pathStr;
-    LOGI("Loaded local GGUF model: %s", pathStr.c_str());
+    if (!ensure_ctx_locked(3072)) {
+        LOGE("Failed to pre-allocate inference context.");
+        return JNI_FALSE;
+    }
+    LOGI("Loaded & pre-warmed GGUF model + context: %s", pathStr.c_str());
     return JNI_TRUE;
 }
 
@@ -115,19 +150,10 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_streamOffline(
         return;
     }
 
-    unsigned int hw_threads = std::thread::hardware_concurrency();
-    int threads = (int)std::clamp(hw_threads == 0 ? 4u : hw_threads / 2, 2u, 6u);
-
     const int max_new_tokens = std::max(64, (int)maxTokens);
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = std::max((int)minCtx, n_prompt + max_new_tokens + 64);
-    cparams.n_batch = std::max(512, n_prompt);
-    cparams.n_threads = threads;
-    cparams.n_threads_batch = threads;
-
-    llama_context* ctx = llama_init_from_model(g_model, cparams);
-    if (ctx == nullptr) {
-        sendError("Not enough RAM to create inference context. Try the 1.5B model in settings.");
+    const int needed_ctx = std::max((int)minCtx, n_prompt + max_new_tokens + 64);
+    if (!ensure_ctx_locked(needed_ctx)) {
+        sendError("Not enough RAM for inference context. Try the 1.5B model in settings.");
         return;
     }
 
@@ -137,18 +163,21 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_streamOffline(
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
 
-    llama_batch batch = llama_batch_get_one(prompt_tokens.data(), (int32_t)prompt_tokens.size());
-    if (llama_decode(ctx, batch) != 0) {
-        llama_sampler_free(smpl);
-        llama_free(ctx);
-        sendError("Failed during prompt evaluation.");
-        return;
+    // Evaluate prompt in <= 512 token chunks
+    for (int pos = 0; pos < n_prompt; pos += 512) {
+        int chunk = std::min(512, n_prompt - pos);
+        llama_batch batch = llama_batch_get_one(prompt_tokens.data() + pos, chunk);
+        if (llama_decode(g_ctx, batch) != 0) {
+            llama_sampler_free(smpl);
+            sendError("Failed during prompt evaluation.");
+            return;
+        }
     }
 
     for (int i = 0; i < max_new_tokens; ++i) {
         if (g_cancel.load()) break;
 
-        llama_token tok = llama_sampler_sample(smpl, ctx, -1);
+        llama_token tok = llama_sampler_sample(smpl, g_ctx, -1);
         if (llama_vocab_is_eog(vocab, tok)) break;
 
         char buf[256];
@@ -157,10 +186,9 @@ Java_com_luna_aibuilder_data_LunaLocalNativeBridge_streamOffline(
             sendBytes(buf, (size_t)n);
         }
 
-        batch = llama_batch_get_one(&tok, 1);
-        if (llama_decode(ctx, batch) != 0) break;
+        llama_batch batch = llama_batch_get_one(&tok, 1);
+        if (llama_decode(g_ctx, batch) != 0) break;
     }
 
     llama_sampler_free(smpl);
-    llama_free(ctx);
 }
