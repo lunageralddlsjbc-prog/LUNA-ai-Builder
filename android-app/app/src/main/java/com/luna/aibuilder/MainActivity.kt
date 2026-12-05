@@ -1,9 +1,14 @@
 package com.luna.aibuilder
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,15 +26,27 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private lateinit var session: LunaSessionManager
+    private var isBatteryUnrestrictedState = mutableStateOf(true)
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Service still runs in foreground even if notification dismissed */ }
+    ) { }
+
+    private fun checkBatteryUnrestricted(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isBatteryUnrestrictedState.value = checkBatteryUnrestricted()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         session = LunaSessionManager.getInstance(applicationContext)
+        isBatteryUnrestrictedState.value = checkBatteryUnrestricted()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -43,6 +60,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val uiState by session.state.collectAsState()
                 val activeMode = session.router.resolveMode(uiState.preferOffline)
+                val isBatteryUnrestricted by isBatteryUnrestrictedState
 
                 val filePicker = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
@@ -77,6 +95,20 @@ class MainActivity : ComponentActivity() {
                 LunaBuilderScreen(
                     uiState = uiState,
                     activeMode = activeMode,
+                    isBatteryUnrestricted = isBatteryUnrestricted,
+                    onRequestBatteryUnrestricted = {
+                        runCatching {
+                            val intent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                        }.onFailure {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        }
+                    },
                     onToggleOffline = { next -> session.setPreferOffline(next) },
                     onToggleReleaseBuild = { next -> session.setReleaseBuildMode(next) },
                     onClearChat = { session.clearChat() },

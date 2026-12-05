@@ -1,6 +1,15 @@
 package com.luna.aibuilder.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -8,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +37,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +53,8 @@ import com.luna.aibuilder.data.*
 fun LunaBuilderScreen(
     uiState: LunaUiState,
     activeMode: LunaExecutionMode,
+    isBatteryUnrestricted: Boolean,
+    onRequestBatteryUnrestricted: () -> Unit,
     onToggleOffline: (Boolean) -> Unit,
     onToggleReleaseBuild: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
@@ -65,6 +81,8 @@ fun LunaBuilderScreen(
     var editorText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
+    val isWorking = uiState.isStreaming || uiState.isBuildingApk
+
     LaunchedEffect(uiState.messages.size, uiState.messages.lastOrNull()?.text?.length) {
         if (uiState.messages.isNotEmpty()) {
             listState.animateScrollToItem(uiState.messages.lastIndex)
@@ -86,6 +104,8 @@ fun LunaBuilderScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        LunaAnimatedOrb(isActive = isWorking)
+                        Spacer(Modifier.width(8.dp))
                         Text("LUNA", fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
                         AssistChip(
@@ -141,7 +161,7 @@ fun LunaBuilderScreen(
                 ) {
                     Button(
                         onClick = onBuildApk,
-                        enabled = !uiState.isBuildingApk && !uiState.isStreaming,
+                        enabled = !isWorking,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -183,19 +203,37 @@ fun LunaBuilderScreen(
                 }
             }
 
-            if (uiState.isBuildingApk) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (uiState.currentBuildStage != null) {
+            if (!isBatteryUnrestricted) {
+                Surface(
+                    color = Color(0xFF2D2246),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onRequestBatteryUnrestricted() }
+                ) {
                     Text(
-                        text = uiState.currentBuildStage,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        text = "Tap here to allow unrestricted background CPU so Luna never pauses when switching to Facebook/other apps.",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.primary
+                        color = Color(0xFFD6C4FF)
                     )
                 }
             }
 
-            if (uiState.statusBanner != null) {
+            AnimatedVisibility(visible = uiState.isBuildingApk) {
+                Column {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (uiState.currentBuildStage != null) {
+                        Text(
+                            text = uiState.currentBuildStage,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = uiState.statusBanner != null) {
                 Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                     Row(
                         modifier = Modifier
@@ -204,8 +242,12 @@ fun LunaBuilderScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        if (isWorking) {
+                            PulsingDot(color = Color(0xFFB7A6FF))
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(
-                            text = uiState.statusBanner,
+                            text = uiState.statusBanner.orEmpty(),
                             modifier = Modifier.weight(1f),
                             fontSize = 12.sp
                         )
@@ -254,8 +296,10 @@ fun LunaBuilderScreen(
                     contentPadding = PaddingValues(vertical = 12.dp)
                 ) {
                     items(uiState.messages, key = { it.id }) { msg ->
+                        val isLastLive = isWorking && msg.id == uiState.messages.lastOrNull()?.id && !msg.isUser
                         MessageBubble(
                             message = msg,
+                            isActivelyStreaming = isLastLive,
                             onApply = { onApplyPatches(msg.id, msg.proposedPatches) },
                             onBuildApk = onBuildApk
                         )
@@ -276,7 +320,7 @@ fun LunaBuilderScreen(
                         maxLines = 4
                     )
                     Spacer(Modifier.width(8.dp))
-                    if (uiState.isStreaming || uiState.isBuildingApk) {
+                    if (isWorking) {
                         FilledIconButton(
                             onClick = onStopGenerating,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -433,8 +477,8 @@ fun LunaBuilderScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "• First-party engine—no external AI accounts or API keys.\n" +
-                        "• Tip: Keep your .gguf file saved in Downloads so importing it after reinstalling any test APK takes only a few seconds.\n" +
-                        "• Background Mode: You can switch to Facebook/other apps while Luna generates and builds; a notification alerts you when ready.",
+                        "• Tip: Keep your .gguf file in Downloads so importing after reinstalling takes seconds.\n" +
+                        "• Background Mode keeps running with a live notification timer when switching apps.",
                         fontSize = 12.sp
                     )
                     Row(
@@ -503,70 +547,181 @@ fun LunaBuilderScreen(
 }
 
 @Composable
+private fun LunaAnimatedOrb(isActive: Boolean) {
+    val infinite = rememberInfiniteTransition(label = "lunaOrb")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.85f,
+        targetValue = if (isActive) 1.22f else 1.02f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (isActive) 650 else 2000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "orbPulse"
+    )
+    Canvas(
+        modifier = Modifier
+            .size(22.dp)
+            .scale(pulse)
+    ) {
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFE2D4FF), Color(0xFF9E7BFF), Color(0xFF4A2B99))
+            )
+        )
+    }
+}
+
+@Composable
+private fun PulsingDot(color: Color) {
+    val infinite = rememberInfiniteTransition(label = "dot")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dotAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .alpha(alpha)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+@Composable
+private fun TypingThreeDots() {
+    val infinite = rememberInfiniteTransition(label = "dots")
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(vertical = 4.dp)
+    ) {
+        for (i in 0..2) {
+            val offset by infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = -5f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(450, delayMillis = i * 130, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "dot$i"
+            )
+            Box(
+                modifier = Modifier
+                    .offset(y = offset.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFB7A6FF))
+            )
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     message: ChatMessage,
+    isActivelyStreaming: Boolean,
     onApply: () -> Unit,
     onBuildApk: () -> Unit
 ) {
     var showTechDetails by remember { mutableStateOf(false) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(message.id) { visible = true }
+
     val bg = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
     else MaterialTheme.colorScheme.surfaceVariant
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)) + slideInVertically(
+            animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+            initialOffsetY = { it / 3 }
+        )
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 330.dp)
-                .background(bg, RoundedCornerShape(14.dp))
-                .padding(12.dp)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start
         ) {
-            Column {
-                Text(
-                    text = if (message.isUser) "You" else "Luna AI • ${message.modeUsed.badge}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(message.text, fontSize = 14.sp)
-
-                if (message.technicalLog != null) {
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(
-                        onClick = { showTechDetails = !showTechDetails },
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 330.dp)
+                    .animateContentSize()
+                    .background(bg, RoundedCornerShape(16.dp))
+                    .padding(12.dp)
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!message.isUser && isActivelyStreaming) {
+                            PulsingDot(Color(0xFFB7A6FF))
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Text(
-                            if (showTechDetails) "Hide Technical Details" else "Show Technical Details",
-                            fontSize = 11.sp
+                            text = if (message.isUser) "You" else "Luna AI • ${message.modeUsed.badge}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                    if (showTechDetails) {
-                        Text(
-                            text = message.technicalLog,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFFCCCCCC)
-                        )
-                    }
-                }
+                    Spacer(Modifier.height(4.dp))
 
-                if (message.proposedPatches.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onApply,
-                            enabled = !message.patchesApplied
-                        ) {
+                    val isWaitingStart = isActivelyStreaming &&
+                        (message.text.startsWith("Thinking") || message.text.startsWith("Creating app"))
+                    if (isWaitingStart) {
+                        Text(message.text, fontSize = 13.sp, color = Color(0xFFD6C4FF))
+                        TypingThreeDots()
+                    } else {
+                        Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                if (message.patchesApplied) "Applied"
-                                else "Apply (${message.proposedPatches.size})"
+                                text = if (isActivelyStreaming) "${message.text} ●" else message.text,
+                                fontSize = 14.sp
                             )
                         }
-                        if (message.patchesApplied) {
-                            OutlinedButton(onClick = onBuildApk) {
-                                Text("Build APK")
+                    }
+
+                    if (message.technicalLog != null) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = { showTechDetails = !showTechDetails },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text(
+                                if (showTechDetails) "Hide Technical Details" else "Show Technical Details",
+                                fontSize = 11.sp
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = showTechDetails,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Text(
+                                text = message.technicalLog,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFCCCCCC)
+                            )
+                        }
+                    }
+
+                    if (message.proposedPatches.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onApply,
+                                enabled = !message.patchesApplied
+                            ) {
+                                Text(
+                                    if (message.patchesApplied) "Applied"
+                                    else "Apply (${message.proposedPatches.size})"
+                                )
+                            }
+                            if (message.patchesApplied) {
+                                OutlinedButton(onClick = onBuildApk) {
+                                    Text("Build APK")
+                                }
                             }
                         }
                     }

@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import com.luna.aibuilder.MainActivity
 import com.luna.aibuilder.data.LunaExecutionMode
@@ -82,6 +83,9 @@ class LunaBuildService : Service() {
     private lateinit var session: LunaSessionManager
     private var wakeLock: PowerManager.WakeLock? = null
 
+    @Volatile
+    private var liveStageLabel: String = "Working..."
+
     override fun onCreate() {
         super.onCreate()
         session = LunaSessionManager.getInstance(applicationContext)
@@ -113,13 +117,15 @@ class LunaBuildService : Service() {
             ACTION_PROMPT_AND_BUILD -> {
                 val prompt = intent.getStringExtra(EXTRA_PROMPT).orEmpty()
                 if (prompt.isNotBlank()) {
-                    promoteToForeground("Luna AI is working in background...")
+                    liveStageLabel = "Thinking..."
+                    promoteToForeground("Luna AI working in background...")
                     launchWork { executeBuildPipeline(prompt) }
                 }
             }
 
             ACTION_BUILD_ONLY -> {
-                promoteToForeground("Luna AI is compiling APK in background...")
+                liveStageLabel = "Compiling APK..."
+                promoteToForeground("Compiling APK in background...")
                 launchWork { executeBuildPipeline(null) }
             }
 
@@ -127,6 +133,7 @@ class LunaBuildService : Service() {
                 val url = intent.getStringExtra(EXTRA_MODEL_URL).orEmpty()
                 val label = intent.getStringExtra(EXTRA_MODEL_LABEL).orEmpty()
                 if (url.isNotBlank()) {
+                    liveStageLabel = "Downloading $label..."
                     promoteToForeground("Downloading $label...")
                     launchWork { executeModelDownload(url, label) }
                 }
@@ -138,10 +145,26 @@ class LunaBuildService : Service() {
     private fun launchWork(block: suspend () -> Unit) {
         activeJob?.cancel()
         activeJob = serviceScope.launch {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
             acquireWakeLock()
+            val startMs = System.currentTimeMillis()
+            val heartbeat = launch {
+                while (isActive) {
+                    delay(1500)
+                    val sec = (System.currentTimeMillis() - startMs) / 1000L
+                    val msg = "$liveStageLabel (${sec}s)"
+                    updateProgressNotif(msg)
+                    if (session.state.value.isStreaming || session.state.value.isBuildingApk) {
+                        session.updateState {
+                            it.copy(statusBanner = "Running in background (${sec}s) — safe to switch apps")
+                        }
+                    }
+                }
+            }
             try {
                 block()
             } finally {
+                heartbeat.cancel()
                 releaseWakeLock()
                 withContext(Dispatchers.Main) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -239,7 +262,7 @@ class LunaBuildService : Service() {
                 postCompletionNotif("Luna Download Failed", err.message ?: "Error")
             }
             .collect { pct ->
-                updateProgressNotif("Downloading $label: $pct%")
+                liveStageLabel = "Downloading $label: $pct%"
                 session.updateState {
                     it.copy(
                         downloadProgress = if (pct < 100) pct else null,
@@ -284,7 +307,7 @@ class LunaBuildService : Service() {
                 it.copy(
                     messages = it.messages + userMsg + replyMsg,
                     projectFiles = session.patchEngine.listProjectFiles(),
-                    statusBanner = "Running in background — safe to switch to other apps!"
+                    statusBanner = "Running in background — safe to switch apps"
                 )
             }
             session.persistMessages()
@@ -327,10 +350,11 @@ class LunaBuildService : Service() {
                             if (event.text.startsWith("Generating app code")) {
                                 val prefix = if (attempt == 0) "Creating app..." else "Repairing error (try $attempt)..."
                                 val status = "$prefix ${event.text.substringAfter("... ", "")}"
-                                updateProgressNotif(status)
+                                liveStageLabel = status
                                 session.updateMessageById(replyId) { it.copy(text = status) }
                             } else {
                                 acc.append(event.text)
+                                liveStageLabel = "Replying (${acc.length} chars)..."
                                 session.updateMessageById(replyId) { it.copy(text = acc.toString()) }
                             }
                         }
@@ -358,6 +382,7 @@ class LunaBuildService : Service() {
                 if (patches.isEmpty()) {
                     session.updateMessageById(replyId) { it.copy(text = fullText) }
                     session.persistMessages()
+                    session.updateState { it.copy(statusBanner = null) }
                     postCompletionNotif("Luna AI Replied", fullText.take(90))
                     return
                 }
@@ -383,8 +408,7 @@ class LunaBuildService : Service() {
                 session.updateMessageById(replyId) { it.copy(proposedPatches = patches, patchesApplied = true) }
             }
 
-            // Pre-build & Compile
-            updateProgressNotif("Pre-build inspection & APK compiling...")
+            liveStageLabel = "Pre-build check..."
             session.updateState { it.copy(currentBuildStage = "Pre-build Inspection...") }
             val preReport = session.preBuildInspector.inspectAndAutoPrepare()
             val latestFiles = session.patchEngine.listProjectFiles()
@@ -401,6 +425,7 @@ class LunaBuildService : Service() {
                 rawBuildError = "Pre-build check found issues:\n" + preReport.blockingIssues.joinToString("\n")
             } else {
                 session.updateState { it.copy(isBuildingApk = true) }
+                liveStageLabel = "Compiling APK..."
                 session.updateMessageById(replyId) {
                     it.copy(
                         text = if (attempt == 0) "Code ready! Compiling APK in background..."
@@ -413,13 +438,13 @@ class LunaBuildService : Service() {
                 val buildRes = if (modeNow == LunaExecutionMode.CLOUD && session.apkBuilder.isCloudBuildConfigured()) {
                     session.apkBuilder.buildApkOnline(latestFiles) { st ->
                         val msg = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
-                        updateProgressNotif(msg)
+                        liveStageLabel = msg
                         session.updateState { it.copy(currentBuildStage = msg) }
                     }
                 } else {
                     session.apkBuilder.buildApkLocallyOnPhone(latestFiles, releaseMode) { st ->
                         val msg = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
-                        updateProgressNotif(msg)
+                        liveStageLabel = msg
                         session.updateState { it.copy(currentBuildStage = msg) }
                     }
                 }
@@ -489,7 +514,7 @@ class LunaBuildService : Service() {
             }
             seenErrorSignatures.add(errorSig)
 
-            updateProgressNotif("Auto-repairing compile error (${attempt + 1}/5)...")
+            liveStageLabel = "Auto-repairing (${attempt + 1}/5)..."
             session.updateState { it.copy(statusBanner = "Auto-repairing (${attempt + 1}/5)...") }
             session.updateMessageById(replyId) {
                 it.copy(text = "Detected issue: $readable\nRepairing automatically in background...")
