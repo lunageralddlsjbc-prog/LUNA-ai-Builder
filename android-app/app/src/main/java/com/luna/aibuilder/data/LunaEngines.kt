@@ -38,7 +38,7 @@ object LunaLocalNativeBridge {
     external fun unloadModel()
     external fun initModel(modelPath: String): Boolean
     external fun cancelInference()
-    external fun streamOffline(prompt: String, callback: NativeTokenCallback)
+    external fun streamOffline(prompt: String, maxTokens: Int, minCtx: Int, callback: NativeTokenCallback)
 }
 
 class LunaEngineRouter(private val context: Context) {
@@ -75,6 +75,10 @@ class LunaEngineRouter(private val context: Context) {
 
     fun hasOfflineModel(): Boolean = localModelFile.exists() && localModelFile.length() > 10_000_000L
 
+    fun warmupOfflineModelIfPresent(): Boolean {
+        return if (hasOfflineModel()) LunaLocalNativeBridge.initModel(localModelFile.absolutePath) else false
+    }
+
     fun getInstalledModelLabel(): String {
         if (!hasOfflineModel()) return "Not installed"
         val mb = localModelFile.length() / (1024L * 1024L)
@@ -105,8 +109,9 @@ class LunaEngineRouter(private val context: Context) {
             if (localModelFile.exists()) localModelFile.delete()
             tmp.renameTo(localModelFile)
             val mb = localModelFile.length() / (1024 * 1024)
-            prefs.edit().putString("offline_model_label", "Custom Local GGUF ($mb MB)").apply()
-            "Offline model imported ($mb MB)."
+            prefs.edit().putString("offline_model_label", "Imported Local GGUF ($mb MB)").apply()
+            LunaLocalNativeBridge.initModel(localModelFile.absolutePath)
+            "Offline model imported & warmed up ($mb MB)."
         }
     }
 
@@ -144,6 +149,7 @@ class LunaEngineRouter(private val context: Context) {
         tmp.renameTo(localModelFile)
         val mb = localModelFile.length() / (1024 * 1024)
         prefs.edit().putString("offline_model_label", "$label ($mb MB)").apply()
+        LunaLocalNativeBridge.initModel(localModelFile.absolutePath)
         emit(100)
     }.flowOn(Dispatchers.IO)
 
@@ -190,7 +196,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!hasOfflineModel()) {
             emit(
                 LunaStreamEvent.Completed(
-                    "No offline model installed yet. Tap (i) at top right to download 1.5B or 3B Coder."
+                    "No offline model installed yet. Tap (i) at top right to import your .gguf file."
                 )
             )
             return@flow
@@ -205,10 +211,15 @@ class LunaEngineRouter(private val context: Context) {
         val buildMode = isBuildOrCodeRequest(userMessage)
         val cleanRequest = if (buildMode) sanitizeUserBuildPrompt(userMessage) else userMessage
         val mainActivity = projectFiles.firstOrNull { it.path.endsWith("MainActivity.java") }
+        val manifest = projectFiles.firstOrNull { it.path.endsWith("AndroidManifest.xml") }
+        val pkgName = manifest?.let {
+            Regex("""package="([^"]+)"""").find(it.content)?.groupValues?.get(1)
+        } ?: "com.luna.app.demo"
+        val pkgPath = pkgName.replace('.', '/')
 
         val assistantPrefill = if (buildMode) {
-            "<<<CREATE path=\"app/src/main/java/com/luna/generated/MainActivity.java\"\n" +
-            "package com.luna.generated;\n\n" +
+            "<<<CREATE path=\"app/src/main/java/$pkgPath/MainActivity.java\"\n" +
+            "package $pkgName;\n\n" +
             "import android.app.Activity;\n" +
             "import android.os.Bundle;\n" +
             "import android.view.*;\n" +
@@ -231,19 +242,19 @@ class LunaEngineRouter(private val context: Context) {
                 append("Complete MainActivity extending android.app.Activity using ONLY standard Android SDK Views created in Java. ")
                 append("NEVER reference R.layout, R.id, or androidx. End cleanly with >>> on its own line.")
             } else {
-                append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Be clear and concise.")
+                append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Reply briefly and clearly.")
             }
             append("<|im_end|>\n")
 
-            if (!buildMode) {
+            if (!buildMode && userMessage.length > 10) {
                 history
                     .dropLast(2)
-                    .filter { it.id != "welcome" && it.text.isNotBlank() }
+                    .filter { it.id != "welcome" && it.text.isNotBlank() && !it.text.startsWith("Build succeeded") }
                     .takeLast(2)
                     .forEach { msg ->
                         val role = if (msg.isUser) "user" else "assistant"
                         append("<|im_start|>").append(role).append("\n")
-                        append(msg.text.lines().take(8).joinToString("\n")).append("<|im_end|>\n")
+                        append(msg.text.lines().take(4).joinToString("\n")).append("<|im_end|>\n")
                     }
             }
 
@@ -259,6 +270,9 @@ class LunaEngineRouter(private val context: Context) {
             append("<|im_start|>assistant\n")
             append(assistantPrefill)
         }
+
+        val maxTok = if (buildMode) 1800 else 256
+        val minCtx = if (buildMode) 2560 else 1024
 
         val allBytes = ByteArrayOutputStream()
         if (assistantPrefill.isNotEmpty()) {
@@ -285,7 +299,7 @@ class LunaEngineRouter(private val context: Context) {
                     close()
                 }
             }
-            LunaLocalNativeBridge.streamOffline(chatMlPrompt, cb)
+            LunaLocalNativeBridge.streamOffline(chatMlPrompt, maxTok, minCtx, cb)
             close()
             awaitClose { LunaLocalNativeBridge.cancelInference() }
         }.flowOn(Dispatchers.IO)
@@ -330,7 +344,7 @@ class LunaEngineRouter(private val context: Context) {
         if (!isCloudConfigured()) {
             trySend(
                 LunaStreamEvent.Error(
-                    "Luna Online server is not hosted yet. Switch the top badge to OFFLINE—your 1.5B/3B local models and on-phone compiler work with zero server needed."
+                    "Luna Online server is not hosted yet. Switch the top badge to OFFLINE—your local model and on-phone compiler work with zero server needed."
                 )
             )
             close()

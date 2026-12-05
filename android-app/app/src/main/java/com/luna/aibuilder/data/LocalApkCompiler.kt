@@ -80,8 +80,11 @@ class LocalApkCompiler(private val context: Context) {
             import java.util.*;
         """.trimIndent()
 
-        if (s.contains("package com.luna.generated;")) {
-            s = s.replaceFirst("package com.luna.generated;", defaultImports)
+        val pkgMatch = Regex("""(?m)^package\s+[^;]+;""").find(s)
+        val actualPkgLine = pkgMatch?.value ?: "package com.luna.app.demo;"
+        val pkgFixedImports = defaultImports.replace("package com.luna.generated;", actualPkgLine)
+        if (pkgMatch != null) {
+            s = s.replaceFirst(pkgMatch.value, pkgFixedImports)
         }
         return s
     }
@@ -289,7 +292,7 @@ class LocalApkCompiler(private val context: Context) {
         ApkSigner.Builder(listOf(signerConfig))
             .setInputApk(unsignedApk)
             .setOutputApk(outApk)
-            .setV1SigningEnabled(!releaseMode)
+            .setV1SigningEnabled(true)
             .setV2SigningEnabled(true)
             .setV3SigningEnabled(true)
             .build()

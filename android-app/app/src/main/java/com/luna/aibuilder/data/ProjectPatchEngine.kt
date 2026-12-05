@@ -21,16 +21,27 @@ class ProjectPatchEngine(
         setOf(RegexOption.DOT_MATCHES_ALL)
     )
 
+    fun currentPackageName(): String {
+        val mf = File(workspaceRoot, "app/src/main/AndroidManifest.xml")
+        if (!mf.exists()) return "com.luna.app.demo"
+        return Regex("""package="([^"]+)"""").find(mf.readText())?.groupValues?.get(1)
+            ?: "com.luna.app.demo"
+    }
+
     fun seedSampleProjectIfEmpty() {
         if (!workspaceRoot.exists()) workspaceRoot.mkdirs()
-        val javaMain = File(workspaceRoot, "app/src/main/java/com/luna/generated/MainActivity.java")
-        if (javaMain.exists()) return
+        val hasMain = File(workspaceRoot, "app/src/main/java").walkTopDown()
+            .any { it.isFile && it.name == "MainActivity.java" }
+        if (hasMain) return
 
+        val pkg = "com.luna.app.demo"
         writeRel(
             "app/src/main/AndroidManifest.xml",
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
             "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n" +
-            "    package=\"com.luna.generated\">\n" +
+            "    package=\"$pkg\"\n" +
+            "    android:versionCode=\"1\"\n" +
+            "    android:versionName=\"1.0\">\n" +
             "    <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"35\" />\n" +
             "    <application\n" +
             "        android:label=\"Luna App\"\n" +
@@ -53,9 +64,9 @@ class ProjectPatchEngine(
         )
 
         writeRel(
-            "app/src/main/java/com/luna/generated/MainActivity.java",
+            "app/src/main/java/${pkg.replace('.', '/')}/MainActivity.java",
             """
-            package com.luna.generated;
+            package $pkg;
 
             import android.app.Activity;
             import android.graphics.Color;
@@ -115,18 +126,23 @@ class ProjectPatchEngine(
         val q = prompt.lowercase()
         val needsCamera = q.contains("camera") || q.contains("photo") || q.contains("cam")
 
-        if (appName != null) {
-            writeRel(
-                "app/src/main/res/values/strings.xml",
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">$appName</string>\n</resources>"
-            )
-        }
-
         val manifestFile = File(workspaceRoot, "app/src/main/AndroidManifest.xml")
         val existingManifest = if (manifestFile.exists()) manifestFile.readText() else ""
         val existingLabel = Regex("""android:label="([^"]+)"""").find(existingManifest)?.groupValues?.get(1)
         val finalLabel = appName ?: existingLabel ?: "Luna App"
         val finalCamera = needsCamera || existingManifest.contains("android.permission.CAMERA")
+
+        val slug = finalLabel.lowercase().replace(Regex("[^a-z0-9]"), "").ifEmpty { "demo" }.take(20)
+        val pkgName = "com.luna.app.$slug"
+        val pkgPath = pkgName.replace('.', '/')
+
+        writeRel(
+            "app/src/main/res/values/strings.xml",
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">$finalLabel</string>\n</resources>"
+        )
+
+        val oldVCode = Regex("""android:versionCode="(\d+)"""").find(existingManifest)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val nextVCode = oldVCode + 1
 
         val camLines = if (finalCamera) {
             "    <uses-permission android:name=\"android.permission.CAMERA\" />\n" +
@@ -136,7 +152,9 @@ class ProjectPatchEngine(
         val manifestXml = buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
             append("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n")
-            append("    package=\"com.luna.generated\">\n")
+            append("    package=\"").append(pkgName).append("\"\n")
+            append("    android:versionCode=\"").append(nextVCode).append("\"\n")
+            append("    android:versionName=\"1.").append(nextVCode).append("\">\n")
             append("    <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"35\" />\n")
             append(camLines)
             append("    <application\n")
@@ -154,6 +172,19 @@ class ProjectPatchEngine(
             append("</manifest>\n")
         }
         writeRel("app/src/main/AndroidManifest.xml", manifestXml)
+
+        // Move existing MainActivity.java to matching package folder if needed
+        val targetMain = File(workspaceRoot, "app/src/main/java/$pkgPath/MainActivity.java")
+        val existingMains = File(workspaceRoot, "app/src/main/java").walkTopDown()
+            .filter { it.isFile && it.name == "MainActivity.java" }
+            .toList()
+        if (existingMains.isNotEmpty() && !targetMain.exists()) {
+            val old = existingMains.first()
+            val updated = old.readText().replace(Regex("""(?m)^package\s+[^;]+;"""), "package $pkgName;")
+            targetMain.parentFile?.mkdirs()
+            targetMain.writeText(updated)
+            existingMains.filter { it.canonicalPath != targetMain.canonicalPath }.forEach { it.delete() }
+        }
     }
 
     fun updateSingleFileFromEditor(relPath: String, newContent: String): Result<String> = runCatching {
@@ -218,6 +249,9 @@ class ProjectPatchEngine(
 
     fun parsePatches(aiOutput: String): List<CodePatch> {
         val patches = mutableListOf<CodePatch>()
+        val pkg = currentPackageName()
+        val expectedPath = "app/src/main/java/${pkg.replace('.', '/')}/MainActivity.java"
+
         modifyRegex.findAll(aiOutput).forEach { m ->
             patches.add(
                 CodePatch.Modify(
@@ -230,12 +264,8 @@ class ProjectPatchEngine(
         createRegex.findAll(aiOutput).forEach { m ->
             val cleaned = cleanCodeFence(m.groupValues[2])
             if (cleaned.contains("class MainActivity")) {
-                patches.add(
-                    CodePatch.Create(
-                        path = m.groupValues[1],
-                        content = cleaned
-                    )
-                )
+                val p = if (m.groupValues[1].endsWith("MainActivity.java")) expectedPath else m.groupValues[1]
+                patches.add(CodePatch.Create(path = p, content = cleaned))
             }
         }
         return patches
@@ -275,6 +305,11 @@ class ProjectPatchEngine(
 
         backupManager.createSnapshot(snapshotReason)
         stagedWrites.forEach { (file, newContent) ->
+            if (file.name == "MainActivity.java") {
+                File(workspaceRoot, "app/src/main/java").walkTopDown()
+                    .filter { it.isFile && it.name == "MainActivity.java" && it.canonicalPath != file.canonicalPath }
+                    .forEach { it.delete() }
+            }
             file.parentFile?.mkdirs()
             file.writeText(if (file.extension == "xml") newContent.trim() else newContent)
         }
