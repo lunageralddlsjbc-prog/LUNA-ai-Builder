@@ -266,33 +266,28 @@ class LocalApkCompiler(private val context: Context) {
         // Stage 5: APK Zip Packaging + Signing
         t0 = System.currentTimeMillis()
         val unsignedApk = File(buildDir, "unsigned.apk")
+        val resEntries = mutableListOf<Pair<String, ByteArray>>()
+        ZipInputStream(baseResApk.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                resEntries.add(entry.name to zis.readBytes())
+                zis.closeEntry()
+            }
+        }
+        // Put resources.arsc FIRST at offset 0 (30 + 14 = 44 bytes, exact 4-byte aligned)
+        val orderedEntries = resEntries.sortedBy { if (it.first == "resources.arsc") 0 else 1 }
         ZipOutputStream(FileOutputStream(unsignedApk)).use { zos ->
-            var offset = 0L
-            ZipInputStream(baseResApk.inputStream()).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val bytes = zis.readBytes()
-                    val newEntry = ZipEntry(entry.name)
-                    if (entry.name == "resources.arsc") {
-                        newEntry.method = ZipEntry.STORED
-                        newEntry.size = bytes.size.toLong()
-                        newEntry.compressedSize = bytes.size.toLong()
-                        newEntry.crc = CRC32().apply { update(bytes) }.value
-                        val nameBytesLen = entry.name.toByteArray(Charsets.UTF_8).size
-                        val headerBase = offset + 30 + nameBytesLen
-                        val pad = ((4 - (headerBase % 4)) % 4).toInt()
-                        if (pad > 0) newEntry.extra = ByteArray(pad)
-                        zos.putNextEntry(newEntry)
-                        zos.write(bytes)
-                        zos.closeEntry()
-                        offset += 30 + nameBytesLen + pad + bytes.size
-                    } else {
-                        zos.putNextEntry(newEntry)
-                        zos.write(bytes)
-                        zos.closeEntry()
-                    }
-                    zis.closeEntry()
+            for ((name, bytes) in orderedEntries) {
+                val newEntry = ZipEntry(name)
+                if (name == "resources.arsc") {
+                    newEntry.method = ZipEntry.STORED
+                    newEntry.size = bytes.size.toLong()
+                    newEntry.compressedSize = bytes.size.toLong()
+                    newEntry.crc = CRC32().apply { update(bytes) }.value
                 }
+                zos.putNextEntry(newEntry)
+                zos.write(bytes)
+                zos.closeEntry()
             }
             val dexBytes = dexFile.readBytes()
             zos.putNextEntry(ZipEntry("classes.dex"))
