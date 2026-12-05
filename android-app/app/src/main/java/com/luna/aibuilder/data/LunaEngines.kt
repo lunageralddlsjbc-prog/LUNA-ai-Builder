@@ -230,8 +230,19 @@ class LunaEngineRouter(private val context: Context) {
             "    @Override\n" +
             "    protected void onCreate(Bundle savedInstanceState) {\n" +
             "        super.onCreate(savedInstanceState);\n" +
-            "        FrameLayout root = new FrameLayout(this);\n" +
-            "        root.setBackgroundColor(Color.BLACK);\n"
+            "        LinearLayout root = new LinearLayout(this);\n" +
+            "        root.setOrientation(LinearLayout.VERTICAL);\n" +
+            "        root.setBackgroundColor(Color.BLACK);\n" +
+            "        root.setFitsSystemWindows(true);\n" +
+            "        LinearLayout topBar = new LinearLayout(this);\n" +
+            "        topBar.setOrientation(LinearLayout.HORIZONTAL);\n" +
+            "        topBar.setGravity(Gravity.CENTER_VERTICAL);\n" +
+            "        topBar.setPadding(24, 16, 24, 16);\n" +
+            "        FrameLayout centerArea = new FrameLayout(this);\n" +
+            "        LinearLayout bottomBar = new LinearLayout(this);\n" +
+            "        bottomBar.setOrientation(LinearLayout.VERTICAL);\n" +
+            "        bottomBar.setGravity(Gravity.CENTER_HORIZONTAL);\n" +
+            "        bottomBar.setPadding(24, 16, 24, 24);\n"
         } else {
             ""
         }
@@ -239,7 +250,7 @@ class LunaEngineRouter(private val context: Context) {
         val chatMlPrompt = buildString {
             append("<|im_start|>system\n")
             if (buildMode) {
-                append("Complete MainActivity extending android.app.Activity using ONLY standard Android SDK Views created in Java. ")
+                append("Complete MainActivity by adding views to topBar, centerArea, and bottomBar, then adding all three to root (centerArea with weight=1f) and calling setContentView(root). Use setSingleLine(true) on buttons. ")
                 append("NEVER reference R.layout, R.id, or androidx. End cleanly with >>> on its own line.")
             } else {
                 append("You are LUNA AI, an integrated assistant inside Luna AI Builder. Reply briefly and clearly.")
