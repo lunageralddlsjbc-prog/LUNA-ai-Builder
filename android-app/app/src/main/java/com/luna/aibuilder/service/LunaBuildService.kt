@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.os.Process
 import androidx.core.app.NotificationCompat
 import com.luna.aibuilder.MainActivity
+import com.luna.aibuilder.data.ChatMessage
 import com.luna.aibuilder.data.LunaExecutionMode
 import com.luna.aibuilder.data.LunaSessionManager
 import com.luna.aibuilder.data.LunaStreamEvent
@@ -291,13 +292,13 @@ class LunaBuildService : Service() {
         val replyId = UUID.randomUUID().toString()
         if (initialUserPrompt != null) {
             session.patchEngine.applyPromptMetadata(initialUserPrompt)
-            val userMsg = com.luna.aibuilder.data.ChatMessage(
+            val userMsg = ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = true,
                 text = initialUserPrompt,
                 modeUsed = modeNow
             )
-            val replyMsg = com.luna.aibuilder.data.ChatMessage(
+            val replyMsg = ChatMessage(
                 id = replyId,
                 isUser = false,
                 text = "Thinking (running safely in background)...",
@@ -312,7 +313,7 @@ class LunaBuildService : Service() {
             }
             session.persistMessages()
         } else {
-            val replyMsg = com.luna.aibuilder.data.ChatMessage(
+            val replyMsg = ChatMessage(
                 id = replyId,
                 isUser = false,
                 text = "Inspecting & building APK in background...",
@@ -320,6 +321,168 @@ class LunaBuildService : Service() {
             )
             session.updateState { it.copy(messages = it.messages + replyMsg) }
         }
+
+        var currentPrompt = initialUserPrompt
+        val seenErrorSignatures = mutableSetOf<String>()
+
+        for (attempt in 0..5) {
+            if (session.userStopped) {
+                session.updateMessageById(replyId) { it.copy(text = "(Stopped by user)") }
+                session.persistMessages()
+                return
+            }
+
+            if (currentPrompt != null) {
+                session.updateState { it.copy(isStreaming = true) }
+                val acc = StringBuilder()
+                var completedText: String? = null
+                var streamError: String? = null
+
+                val snapshotState = session.state.value
+                session.router.streamChat(
+                    session.conversationId,
+                    currentPrompt,
+                    snapshotState.projectFiles,
+                    snapshotState.messages,
+                    modeNow
+                ).collect { event ->
+                    when (event) {
+                        is LunaStreamEvent.Token -> {
+                            if (event.text.startsWith("Generating app code")) {
+                                val prefix = if (attempt == 0) "Creating app..." else "Repairing error (try $attempt)..."
+                                val status = "$prefix ${event.text.substringAfter("... ", "")}"
+                                liveStageLabel = status
+                                session.updateMessageById(replyId) { it.copy(text = status) }
+                            } else {
+                                acc.append(event.text)
+                                liveStageLabel = "Replying (${acc.length} chars)..."
+                                session.updateMessageById(replyId) { it.copy(text = acc.toString()) }
+                            }
+                        }
+                        is LunaStreamEvent.Completed -> completedText = event.fullText
+                        is LunaStreamEvent.Error -> streamError = event.message
+                    }
+                }
+                session.updateState { it.copy(isStreaming = false) }
+
+                if (session.userStopped) {
+                    session.updateMessageById(replyId) { it.copy(text = "(Stopped by user)") }
+                    session.persistMessages()
+                    return
+                }
+
+                if (streamError != null) {
+                    session.updateMessageById(replyId) { it.copy(text = streamError!!) }
+                    session.persistMessages()
+                    postCompletionNotif("Luna AI Finished", streamError!!.take(80))
+                    return
+                }
+
+                val fullText = completedText ?: ""
+                val patches = session.patchEngine.parsePatches(fullText)
+                if (patches.isEmpty()) {
+                    session.updateMessageById(replyId) { it.copy(text = fullText) }
+                    session.persistMessages()
+                    session.updateState { it.copy(statusBanner = null) }
+                    postCompletionNotif("Luna AI Replied", fullText.take(90))
+                    return
+                }
+
+                val applyRes = session.patchEngine.applyPatchesSafely(
+                    patches,
+                    snapshotReason = if (attempt == 0) "Before Build" else "Repair #$attempt"
+                )
+                if (applyRes.isFailure) {
+                    val errText = "Patch rejected: ${applyRes.exceptionOrNull()?.message}"
+                    session.updateMessageById(replyId) { it.copy(text = errText, proposedPatches = patches) }
+                    session.persistMessages()
+                    postCompletionNotif("Luna Patch Error", errText)
+                    return
+                }
+
+                session.updateState {
+                    it.copy(
+                        projectFiles = session.patchEngine.listProjectFiles(),
+                        backups = session.backupManager.listSnapshots()
+                    )
+                }
+                session.updateMessageById(replyId) { it.copy(proposedPatches = patches, patchesApplied = true) }
+            }
+
+            liveStageLabel = "Pre-build check..."
+            session.updateState { it.copy(currentBuildStage = "Pre-build Inspection...") }
+            val preReport = session.preBuildInspector.inspectAndAutoPrepare()
+            val latestFiles = session.patchEngine.listProjectFiles()
+            session.updateState {
+                it.copy(
+                    projectFiles = latestFiles,
+                    statusBanner = if (preReport.autoFixedItems.isNotEmpty())
+                        preReport.autoFixedItems.joinToString(" • ") else it.statusBanner
+                )
+            }
+
+            var rawBuildError: String? = null
+            if (!preReport.passed) {
+                rawBuildError = "Pre-build check found issues:\n" + preReport.blockingIssues.joinToString("\n")
+            } else {
+                session.updateState { it.copy(isBuildingApk = true) }
+                liveStageLabel = "Compiling APK..."
+                session.updateMessageById(replyId) {
+                    it.copy(
+                        text = if (attempt == 0) "Code ready! Compiling APK in background..."
+                        else "Repair #$attempt applied! Re-compiling APK..."
+                    )
+                }
+                session.persistMessages()
+
+                val releaseMode = session.state.value.releaseBuildMode
+                val buildRes = if (modeNow == LunaExecutionMode.CLOUD && session.apkBuilder.isCloudBuildConfigured()) {
+                    session.apkBuilder.buildApkOnline(latestFiles) { st ->
+                        val msg = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
+                        liveStageLabel = msg
+                        session.updateState { it.copy(currentBuildStage = msg) }
+                    }
+                } else {
+                    session.apkBuilder.buildApkLocallyOnPhone(latestFiles, releaseMode) { st ->
+                        val msg = "${st.stageName}: ${st.detail} (${st.elapsedMs}ms)"
+                        liveStageLabel = msg
+                        session.updateState { it.copy(currentBuildStage = msg) }
+                    }
+                }
+
+                session.updateState { it.copy(isBuildingApk = false, currentBuildStage = null) }
+
+                if (buildRes.isSuccess) {
+                    val info = buildRes.getOrThrow()
+                    val rec = if (attempt > 0) {
+                        listOf(RepairRecord(attempt, "Resolved compile issue", listOf("MainActivity.java"), true))
+                    } else emptyList()
+
+                    session.updateState {
+                        it.copy(
+                            lastBuiltApk = info,
+                            hasBuiltApk = true,
+                            repairHistory = it.repairHistory + rec,
+                            statusBanner = "${info.buildModeLabel} ready (${info.sizeBytes / 1024} KB) in ${info.totalDurationMs / 1000.0}s!"
+                        )
+                    }
+                    session.updateMessageById(replyId) {
+                        it.copy(
+                            text = "Build succeeded (${info.buildModeLabel}, ${info.sizeBytes / 1024} KB, verified in ${info.totalDurationMs / 1000.0}s).\nTap Install APK or Save above.",
+                            technicalLog = info.stageTimings.joinToString("\n") { s ->
+                                "${s.stageName}: ${s.detail} (${s.elapsedMs}ms)"
+                            }
+                        )
+                    }
+                    session.persistMessages()
+                    postCompletionNotif(
+                        "APK Built & Ready to Install!",
+                        "${info.buildModeLabel} (${info.sizeBytes / 1024} KB) finished. Tap to install."
+                    )
+                    return
+                }
+                rawBuildError = buildRes.exceptionOrNull()?.message ?: "Unknown compile error"
+            }
 
             val errLines = rawBuildError.lines().map { it.trim() }
             val errorReason = errLines.firstOrNull {
@@ -336,6 +499,39 @@ class LunaBuildService : Service() {
             }
             val errorLoc = errLines.firstOrNull { it.contains("at line ") }
             val errorSig = "${errorLoc ?: ""}|${errorReason ?: rawBuildError.take(150)}"
+
+            val readable = session.apkBuilder.localCompiler.formatReadableError(rawBuildError)
+            session.updateState {
+                it.copy(
+                    repairHistory = it.repairHistory + RepairRecord(
+                        attempt + 1, readable, listOf("MainActivity.java"), false
+                    )
+                )
+            }
+
+            if (seenErrorSignatures.contains(errorSig) || attempt == 5) {
+                val failBanner = if (seenErrorSignatures.contains(errorSig))
+                    "Stopped circular repair loop (same error repeated)."
+                else "Reached safety limit after 5 repair attempts."
+
+                session.updateState { it.copy(statusBanner = failBanner) }
+                session.updateMessageById(replyId) {
+                    it.copy(
+                        text = "Could not complete build automatically:\n$readable",
+                        technicalLog = rawBuildError
+                    )
+                }
+                session.persistMessages()
+                postCompletionNotif("Luna Build Stopped", readable.take(80))
+                return
+            }
+            seenErrorSignatures.add(errorSig)
+
+            liveStageLabel = "Auto-repairing (${attempt + 1}/5)..."
+            session.updateState { it.copy(statusBanner = "Auto-repairing (${attempt + 1}/5)...") }
+            session.updateMessageById(replyId) {
+                it.copy(text = "Detected issue: $readable\nRepairing automatically in background...")
+            }
             val drawableHint = if (rawBuildError.contains("GradientDrawable")) {
                 "HINT: Never pass GradientDrawable to addView(). Use: View box = new View(this); box.setBackground(drawable); parent.addView(box);\n"
             } else ""
